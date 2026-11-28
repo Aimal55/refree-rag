@@ -1,0 +1,7 @@
+# Source registry. Fill this with real source metadata only after obtaining permission.
+# - id: example
+#   name: IFAB Laws of the Game 2026/27
+#   url: https://example.invalid/source.pdf
+#   file: data/raw/example.pdf
+#   priority: 1
+[]

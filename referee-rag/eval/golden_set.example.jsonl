@@ -1,0 +1,3 @@
+{"id":"placeholder-1","category":"placeholder","question":"Placeholder answerable question (not a real ruling)","expected_ruling":"Placeholder ruling","expected_citations":[],"answerable":true,"split":"dev"}
+{"id":"placeholder-2","category":"placeholder","question":"Placeholder abstention question (not a real ruling)","expected_ruling":"Insufficient context","expected_citations":[],"answerable":false,"split":"dev"}
+{"id":"placeholder-3","category":"placeholder","question":"Another placeholder test question","expected_ruling":"Placeholder ruling","expected_citations":[],"answerable":true,"split":"test"}

@@ -1,0 +1,10 @@
+hybrid: false
+metadata_filter: false
+decomposition: false
+cross_ref: false
+rerank: false
+verify: false
+top_k: 5
+model: claude-sonnet-4-20250514
+embedding_model: sentence-transformers/all-MiniLM-L6-v2
+prompt_version: baseline-v1

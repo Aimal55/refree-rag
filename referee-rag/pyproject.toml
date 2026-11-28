@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "referee-rag"
+version = "0.1.0"
+description = "Baseline RAG for IFAB Laws of the Game"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi==0.115.12",
+  "uvicorn[standard]==0.34.2",
+  "pydantic==2.11.4",
+  "pydantic-settings==2.9.1",
+  "PyYAML==6.0.2",
+  "langchain==1.5.2",
+  "langchain-core==1.8.5",
+  "langgraph==1.2.24",
+  "langsmith==0.16.2",
+  "langchain-anthropic==1.7.13",
+  "langchain-qdrant==1.2.0",
+  "qdrant-client==1.15.1",
+  "sentence-transformers==4.1.0",
+  "pymupdf==1.26.7",
+  "pymupdf4llm==0.0.27",
+  "httpx==0.28.1",
+  "docling==2.154.0",
+  "docling-core[chunking]==2.108.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==8.3.5", "ruff==0.11.10", "pre-commit==4.2.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/referee_rag"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
