@@ -1,0 +1,352 @@
+﻿PAGE-TO-LAW TABLE ù source disagreements or unresolved sides
+side	physical_page	book_page	header	contents	title_block	final
+1	1:left	1	-	-	-	-
+2	1:right	2	-	-	-	-
+3	2:left	3	-	-	-	-
+4	2:right	4	-	-	-	-
+5	3:left	5	-	-	-	-
+6	3:right	6	-	-	-	-
+8	4:right	8	-	-	-	-
+23	12:left	23	-	3	5	3
+31	16:left	31	-	4	5	4
+45	23:left	45	-	8	1	8
+46	23:right	46	1	8	1	1
+48	24:right	48	1	8	-	1
+50	25:right	50	1	8	-	1
+54	27:right	54	1	8	-	1
+55	28:left	55	-	9	2	9
+56	28:right	56	2	9	2	2
+59	30:left	59	-	10	3	10
+60	30:right	60	3	10	3	3
+62	31:right	62	3	10	-	3
+64	32:right	64	3	10	-	3
+66	33:right	66	3	10	-	3
+67	34:left	67	-	10	4	10
+68	34:right	68	4	10	-	4
+70	35:right	70	4	10	-	4
+72	36:right	72	4	10	-	4
+73	37:left	73	-	10	5	10
+74	37:right	74	5	10	5	5
+76	38:right	76	5	10	-	5
+78	39:right	78	5	10	-	5
+80	40:right	80	5	10	-	5
+82	41:right	82	5	10	-	5
+85	43:left	85	-	10	6	10
+86	43:right	86	6	10	-	6
+88	44:right	88	6	10	-	6
+90	45:right	90	6	10	-	6
+91	46:left	91	-	10	11	10
+93	47:left	93	-	10	7	10
+94	47:right	94	7	10	-	7
+97	49:left	97	-	10	8	10
+98	49:right	98	8	10	-	8
+101	51:left	101	-	10	9	10
+102	51:right	102	9	10	-	9
+152	76:right	152	-	-	-	-
+153	77:left	153	-	-	-	-
+154	77:right	154	-	-	-	-
+155	78:left	155	-	-	-	-
+156	78:right	156	-	-	-	-
+157	79:left	157	-	-	-	-
+158	79:right	158	-	-	-	-
+159	80:left	159	-	-	-	-
+160	80:right	160	-	-	-	-
+161	81:left	161	-	-	-	-
+162	81:right	162	-	-	-	-
+163	82:left	163	-	-	-	-
+164	82:right	164	-	-	-	-
+165	83:left	165	-	-	-	-
+166	83:right	166	-	-	-	-
+167	84:left	167	-	-	-	-
+168	84:right	168	-	-	-	-
+169	85:left	169	-	-	-	-
+170	85:right	170	-	-	-	-
+171	86:left	171	-	-	-	-
+172	86:right	172	-	-	-	-
+173	87:left	173	-	-	-	-
+174	87:right	174	-	-	-	-
+175	88:left	175	-	-	-	-
+176	88:right	176	-	-	-	-
+177	89:left	177	-	-	-	-
+178	89:right	178	-	-	-	-
+179	90:left	179	-	-	-	-
+180	90:right	180	-	-	-	-
+181	91:left	181	-	-	-	-
+182	91:right	182	-	-	-	-
+183	92:left	183	-	-	-	-
+184	92:right	184	-	-	-	-
+185	93:left	185	-	-	-	-
+186	93:right	186	-	-	-	-
+187	94:left	187	-	-	-	-
+188	94:right	188	-	-	-	-
+189	95:left	189	-	-	-	-
+190	95:right	190	-	-	-	-
+191	96:left	191	-	-	-	-
+192	96:right	192	-	-	-	-
+193	97:left	193	-	-	-	-
+194	97:right	194	-	-	-	-
+195	98:left	195	-	-	-	-
+196	98:right	196	-	-	-	-
+197	99:left	197	-	-	-	-
+198	99:right	198	-	-	-	-
+199	100:left	199	-	-	-	-
+200	100:right	200	-	-	-	-
+201	101:left	201	-	-	-	-
+202	101:right	202	-	-	-	-
+203	102:left	203	-	-	-	-
+204	102:right	204	-	-	-	-
+205	103:left	205	-	-	-	-
+206	103:right	206	-	-	-	-
+207	104:left	207	-	-	-	-
+208	104:right	208	-	-	-	-
+209	105:left	209	-	-	-	-
+210	105:right	210	-	-	-	-
+211	106:left	211	-	-	-	-
+212	106:right	212	-	-	-	-
+213	107:left	213	-	-	-	-
+214	107:right	214	-	-	-	-
+215	108:left	215	-	-	-	-
+216	108:right	216	-	-	-	-
+217	109:left	217	-	-	-	-
+218	109:right	218	-	-	-	-
+219	110:left	219	-	-	-	-
+220	110:right	220	-	-	-	-
+221	111:left	221	-	-	-	-
+222	111:right	222	-	-	-	-
+223	112:left	223	-	-	-	-
+224	112:right	224	-	-	-	-
+225	113:left	225	-	-	-	-
+226	113:right	226	-	-	-	-
+227	114:left	227	-	-	-	-
+228	114:right	228	-	-	-	-
+231	116:left	231	-	-	-	-
+235	118:left	235	-	-	-	-
+239	120:left	239	-	-	-	-
+240	120:right	240	-	-	-	-
+241	121:left	241	-	-	-	-
+242	121:right	242	-	-	-	-
+243	122:left	243	-	-	-	-
+244	122:right	244	-	-	-	-
+245	123:left	245	-	-	-	-
+246	123:right	246	-	-	-	-
+247	124:left	247	-	-	-	-
+248	124:right	248	-	-	-	-
+249	125:left	249	-	-	-	-
+250	125:right	250	-	-	-	-
+251	126:left	251	-	-	-	-
+252	126:right	252	-	-	-	-
+253	127:left	253	-	-	-	-
+254	127:right	254	-	-	-	-
+255	128:left	255	-	-	-	-
+256	128:right	256	-	-	-	-
+257	129:left	257	-	-	-	-
+258	129:right	258	-	-	-	-
+259	130:left	259	-	-	-	-
+260	130:right	260	-	-	-	-
+261	131:left	261	-	-	-	-
+262	131:right	262	-	-	-	-
+disagreement/unresolved sides: 145
+
+GRAPHICS-LIKE SIDES ù status=graphic candidates
+side	page	word_count	first_60_characters
+1	1:left	3	Laws of th 26
+2	1:right	3	1 s e Game 6/27
+3	2:left	0	
+4	2:right	0	
+6	3:right	4	5 Laws of the Game 2026/27
+9	5:left	0	8
+10	5:right	3	9 About the Laws
+11	6:left	0	10
+14	7:right	7	13 Laws of the Game 2026/27 | About the Laws
+16	8:right	0	15
+17	9:left	3	Notes and modifications
+20	10:right	0	19
+38	19:right	0	37
+42	21:right	0	41
+43	22:left	0	
+44	22:right	4	Laws of the Game 2026/27
+45	23:left	1	Law1
+55	28:left	1	Law2
+58	29:right	0	57
+59	30:left	1	Law3
+67	34:left	1	Law4
+73	37:left	1	Law5
+80	40:right	15	79 Advantage (1) Laws of the Game 2026/27 | Law 5 | The Refe
+81	41:left	16	80 Red and yellow card Check: finger to ear, other hand/arm 
+84	42:right	0	83
+85	43:left	1	Law6
+90	45:right	21	89 Corner kick Goal kick Throw-in for defending team Throw-i
+93	47:left	1	Law7
+96	48:right	0	95
+97	49:left	1	Law8
+100	50:right	0	99
+101	51:left	1	Law9
+103	52:left	1	Law10
+105	53:left	10	104 No goal Goal goal line No goal Goal goal line 104
+109	55:left	1	Law11
+114	57:right	0	113
+115	58:left	1	Law12
+118	59:right	15	Laws of the Game 2026/27 | Law 12 | Fouls and Misconduct No 
+130	65:right	0	129
+131	66:left	1	Law13
+135	68:left	1	Law14
+141	71:left	1	Law15
+144	72:right	0	143
+145	73:left	1	Law16
+148	74:right	0	147
+149	75:left	1	Law17
+152	76:right	0	151
+153	77:left	5	Video assistant referee (VAR) protocol
+162	81:right	0	161
+163	82:left	3	FIFA Quality Programme
+166	83:right	0	165
+167	84:left	2	Law changes 2026/27
+188	94:right	0	187
+194	97:right	0	193
+195	98:left	1	Glossary
+209	105:left	5	Practical guidelines for match officials
+216	108:right	21	215 (GK) (GK) Laws of the Game 2026/27 | Practical guideline
+224	112:right	0	223
+241	121:left	1	240 Notes
+242	121:right	5	241 Laws of the Game 2026/27 | Notes
+243	122:left	1	242 Notes
+244	122:right	5	243 Laws of the Game 2026/27 | Notes
+245	123:left	1	244 Notes
+246	123:right	5	245 Laws of the Game 2026/27 | Notes
+247	124:left	1	246 Notes
+248	124:right	5	247 Laws of the Game 2026/27 | Notes
+249	125:left	1	248 Notes
+250	125:right	5	249 Laws of the Game 2026/27 | Notes
+251	126:left	1	250 Notes
+252	126:right	5	251 Laws of the Game 2026/27 | Notes
+253	127:left	1	252 Notes
+254	127:right	5	253 Laws of the Game 2026/27 | Notes
+255	128:left	1	254 Notes
+256	128:right	5	255 Laws of the Game 2026/27 | Notes
+257	129:left	1	256 Notes
+258	129:right	5	257 Laws of the Game 2026/27 | Notes
+259	130:left	0	258
+260	130:right	0	259
+261	131:left	0	260
+262	131:right	0	
+candidate count: 80
+
+NUMBERED-HEADING COUNTS
+part	count
+Law 1	8
+Law 2	1
+Law 3	7
+Law 4	4
+Law 5	5
+Law 6	3
+Law 7	3
+Law 8	7
+Law 9	4
+Law 10	17
+Law 11	5
+Law 12	5
+Law 13	3
+Law 14	3
+Law 15	3
+Law 16	2
+Law 17	2
+Notes and modifications	0
+VAR protocol	16
+Law changes	0
+glossary	0
+guidelines	5
+
+FLAGGED NUMBERED-LIST-LIKE CANDIDATES
+side	number	title
+132	2	Procedure
+139	3	Summary table
+142	1	Procedure
+146	1	Procedure
+150	1	Procedure
+154	1	Principles
+157	4	Procedures
+186	1	Principles
+
+ACTUAL FIRST 40 LINES ù Law 11
+## Law 11
+
+
+<!-- page:55 side:right -->
+
+## Offside
+
+## 1. Offside position
+
+It is not an offence to be in an offside position.
+
+A player is in an offside position if:
+
+- any part of the head, body or feet is in the opponents' half (excluding the halfway line) and
+- any part of the head, body or feet is nearer to the opponents' goal line than both the ball and the second-last opponent
+
+The hands and arms of all players, including the goalkeepers, are not considered. For the purposes of determining offside, the upper boundary of the arm is in line with the bottom of the armpit.
+
+A player is not in an offside position if level with the:
+
+- second-last opponent or
+- last two opponents
+
+## 2. Offside offence
+
+A player in an offside position at the moment the ball is played or touched* by a team-mate is only penalised on becoming involved in active play by:
+
+- interfering with play by playing or touching a ball passed or touched by a team-mate or
+- interfering with an opponent by:
+- preventing an opponent from playing or being able to play the ball by clearly obstructing the opponent's line of vision or
+- challenging an opponent for the ball or
+
+*The first point of contact of the 'play' or 'touch' of the ball should be used; however, when the ball is thrown by the goalkeeper, the last point of contact should be used.
+
+<!-- image -->
+
+1FAB░
+
+
+<!-- page:56 side:left -->
+
+ACTUAL FIRST 40 LINES ù Circular 33
+<!-- page:0 -->
+
+JFAB
+
+<!-- image -->
+
+Circular no. 33
+
+## Additional changes to the Laws of the Game 2026/27
+
+1. Players covering their mouth when communicating with an opponent
+2. Players leaving the field of play in protest at a decision of the referee
+
+Zurich, 19 May 2026 SEC/2026-C486/bru JFAB
+
+<!-- image -->
+
+Dear Sir or Madam,
+
+In addition to the Law changes communicated via The IFAB's circular no. 32 on 31 March 2026, the following Law changes were approved at a Special Meeting of The IFAB held in Vancouver, Canada, on 28 April 2026.
+
+## 1. Players covering their mouth to prevent the detection of inappropriate comments, insults or other forms of abuse
+
+This Law change, which is optional for competitions, reflects FIFA's and the wider football world's intention to combat racism and discrimination by introducing meaningful action and a strong deterrent against players covering their mouth (including with their hand, arm or shirt) to prevent the detection of inappropriate comments, insults or other forms of abuse directed at an opponent.
+
+## Law 12 - Fouls and Misconduct 4. Disciplinary action Additional text
+
+Players, substitutes and substituted players
+
+## Sending-off offences
+
+A player, substitute or substituted player who commits any of the following offences is sent off:
+
+- (à)
+- violent conduct
+- covering their mouth when communicating with an opponent in a provocative, derisory or inflammatory manner or situation (competition option)
+- (à)
+
+----
+
