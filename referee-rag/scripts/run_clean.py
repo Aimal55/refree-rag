@@ -13,8 +13,6 @@ from referee_rag.ingestion.clean import (
     clean_circular_records,
     clean_law_records,
     recompute_heading_counts,
-    split_book_sides,
-    split_circular_pages,
     validate,
     word_count,
     write_jsonl,
@@ -52,28 +50,20 @@ def main() -> None:
     for number in (33, 34):
         print(CLEAN / f"circular_{number}.jsonl")
 
-    law12_sides = split_book_sides(laws_markdown)
-    law12_raw = "\n".join(
-        str(side["raw"])
-        for side in law12_sides
-        if int(side["side"]) in (115, 116)
-    )
-    law12_clean = "\n".join(
-        str(record["text"])
-        for record in records
-        if record["side"] in (115, 116)
-    )
-    print("\nLAW12_LIST_CROSS_SIDE_BEFORE")
-    print(count_lines(law12_raw))
-    print("LAW12_LIST_CROSS_SIDE_AFTER")
-    print(count_lines(law12_clean))
+    side80 = next(record for record in records if record["side"] == 80)
+    print(f"\nSIDE_80_FIRST_15_LINES word_count={side80['word_count']}")
+    print(count_lines(str(side80["text"]), 15))
 
-    circular_number, circular_markdown, circular_records = circular_outputs[0]
-    print("\nCIRCULAR_PAGE_BEFORE")
-    first_page = split_circular_pages(circular_markdown)[0]["raw"]
-    print(count_lines(first_page))
-    print("CIRCULAR_PAGE_AFTER")
-    print(count_lines(circular_records[0]["text"]))
+    side116 = next(record for record in records if record["side"] == 116)
+    side117 = next(record for record in records if record["side"] == 117)
+    print("\nLAW12_SIDE_116_LAST_8_LINES")
+    print("\n".join(str(side116["text"]).splitlines()[-8:]))
+    print("LAW12_SIDE_117_FIRST_8_LINES")
+    print("\n".join(str(side117["text"]).splitlines()[:8]))
+
+    _circular_number, _circular_markdown, circular_records = circular_outputs[0]
+    print("\nCIRCULAR_33_PAGE_1_FIRST_25_LINES")
+    print(count_lines(str(circular_records[0]["text"]), 25))
 
     validation = validate(records)
     print("\nVALIDATION")
@@ -109,13 +99,6 @@ def main() -> None:
                 notes_in_list.append(record["side"])
     print(f"blank_graphic_count={blank_graphic_count}")
     print("notes_17_44_in_list=" + (str(notes_in_list) if notes_in_list else "none"))
-
-    print("\nTABLE_RULE_SIDES")
-    for side in (130, 144, 148):
-        record = next(item for item in records if item["side"] == side)
-        print(f"SIDE_{side}_STATUS={record['status']} WORD_COUNT={record['word_count']}")
-        print(count_lines(str(record["text"]), 40))
-
 
 if __name__ == "__main__":
     main()

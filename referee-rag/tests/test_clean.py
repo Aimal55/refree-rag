@@ -19,7 +19,7 @@ def test_fake_hyphenated_word_joined():
 
 
 def test_fake_table_like_rules_detected():
-    text = "| Offence | Sanction |\n| example | caution |"
+    text = "| 12.4 Offence | Sanction |"
     assert has_table_like_rules(text)
 
 

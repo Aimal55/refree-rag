@@ -48,8 +48,19 @@ def is_full_sentence(text: str) -> bool:
 
 
 def has_table_like_rules(text: str) -> bool:
-    keywords = r"offence|sanction|restart|free kick|caution|sending-off"
-    return bool(re.search(keywords, text, re.I))
+    text_lower = text.lower()
+    real_sentence = any(
+        re.search(r"\b(is|are|was|were|if|must|shall|should|when)\b", line, re.I)
+        for line in text_lower.splitlines()
+        if len(line.split()) >= 5
+    )
+    clause_row = any(
+        "|" in line
+        and re.search(r"\b\d+\.\d+\b", line)
+        and re.search(r"\b(offence|sanction|restart|free kick|caution|sending-off)\b", line, re.I)
+        for line in text.splitlines()
+    )
+    return real_sentence or clause_row
 
 
 def short_heading(title: str) -> bool:
@@ -260,7 +271,7 @@ def clean_law_records(markdown: str, map_path: Path) -> tuple[list[dict[str, obj
             pass
         elif status not in ("blank", "cover", "contents") and word_count(text) == 0:
             status = "blank"
-        if side in {118, 195, 209, 216}:
+        if side in {80, 118, 195, 209, 216}:
             status = "graphic"
 
         if 17 <= side <= 44:
@@ -270,7 +281,10 @@ def clean_law_records(markdown: str, map_path: Path) -> tuple[list[dict[str, obj
             for match in NUMBERED_HEADING_RE.finditer(text):
                 if short_heading(match.group(2)):
                     headings.append(match.group(0))
-            if (
+            words = word_count(text)
+            if words <= 3 and not headings:
+                status = "blank" if words == 0 else "graphic"
+            elif (
                 word_count(text) < 25
                 and not headings
                 and not is_full_sentence(text)
@@ -278,9 +292,6 @@ def clean_law_records(markdown: str, map_path: Path) -> tuple[list[dict[str, obj
                 and not has_table_like_rules(raw_text)
             ):
                 status = "graphic"
-
-        if side in {129, 130, 143, 144, 147, 148}:
-            status = "law"
 
         records.append(
             {
