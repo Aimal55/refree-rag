@@ -1,5 +1,6 @@
 data/
 .env
+audit_step0_supplement.txt
 eval/results/
 qdrant_data/
 __pycache__/
