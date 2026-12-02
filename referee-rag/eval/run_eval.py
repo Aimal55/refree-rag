@@ -1,103 +1,791 @@
-"""Run the local golden-set harness across dev and test splits."""
+"""Run the cached, dense-retrieval Gemini baseline evaluation."""
+
+from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+import os
 import subprocess
-import sys
+from collections import defaultdict
 from pathlib import Path
-from typing import Iterable
+from typing import Any
+
+from langchain_core.messages import HumanMessage
 
 from referee_rag.config import load_config
+from referee_rag.generation.answer import JudgeModel
+from referee_rag.generation.prompts import JUDGE_PROMPT, JUDGE_RETRY_INSTRUCTION
+from referee_rag.generation.runtime import (
+    CachedChatModel,
+    DailyQuotaExhaustedError,
+    TransientModelRetriesExhausted,
+)
 from referee_rag.pipeline import run_pipeline
-from referee_rag.schemas import GoldenItem
+from referee_rag.schemas import GoldenItem, PipelineConfig
 
-from .langsmith_utils import upload_dataset, run_experiment
-from .metrics import abstention_accuracy, citation_accuracy, mean_reciprocal_rank, recall_at_k
+from .id_map import CHUNKS_PATH, GOLDEN_PATH, read_jsonl, resolve_citations
+from .metrics import (
+    abstention_accuracy,
+    aggregate_metrics,
+    citation_metrics,
+    mean_reciprocal_rank,
+    retrieval_hit_at_k,
+)
+from .model_check import (
+    MissingConfiguredModelsError,
+    check_configured_models,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+INDEX_MANIFEST_PATH = ROOT / "data" / "processed" / "index_manifest.json"
 
 
-def git_commit() -> str:
-    """Return the short Git commit hash or an unknown marker."""
+def _read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
 
+
+def _write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    temporary_path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary_path, path)
+
+
+def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    with temporary_path.open("w", encoding="utf-8", newline="\n") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    os.replace(temporary_path, path)
+
+
+def _git_commit() -> str:
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _read_golden_items() -> list[GoldenItem]:
+    if not GOLDEN_PATH.is_file():
+        raise FileNotFoundError(
+            f"Required golden set is missing: {GOLDEN_PATH}. "
+            "The example golden set is never used as a fallback."
+        )
+    if not CHUNKS_PATH.is_file():
+        raise FileNotFoundError(f"Chunk file is missing: {CHUNKS_PATH}")
+    raw_items = read_jsonl(GOLDEN_PATH)
+    return [GoldenItem.model_validate(item) for item in raw_items]
+
+
+def _resolved_groups(items: list[GoldenItem]) -> dict[str, list[set[str]]]:
+    chunks = read_jsonl(CHUNKS_PATH)
+    resolved_by_item: dict[str, list[set[str]]] = {}
+    unresolved_all: list[dict[str, Any]] = []
+    for item in items:
+        resolved, unresolved = resolve_citations([item.model_dump()], chunks)
+        resolved_by_item[item.id] = [
+            set(citation["chunk_ids"]) for citation in resolved
+        ]
+        unresolved_all.extend(unresolved)
+    if unresolved_all:
+        details = "; ".join(
+            f"{row['item_id']}:{row['source']}:{row['clause']}"
+            for row in unresolved_all
+        )
+        raise ValueError(f"Golden citation resolver found unresolved citations: {details}")
+    return resolved_by_item
+
+
+def _select_smoke_items(items: list[GoldenItem]) -> list[GoldenItem]:
+    dev_items = [item for item in items if item.split == "dev"]
+    chosen: list[GoldenItem] = []
+    for difficulty in ("easy", "medium", "brutal"):
+        match = next((item for item in dev_items if item.difficulty == difficulty), None)
+        if match is None:
+            raise ValueError(f"No dev golden item is available for difficulty={difficulty}.")
+        chosen.append(match)
+    return chosen
+
+
+def _select_stratified(items: list[GoldenItem], limit: int) -> list[GoldenItem]:
+    grouped = {
+        difficulty: [item for item in items if item.difficulty == difficulty]
+        for difficulty in ("easy", "medium", "brutal")
+    }
+    selected: list[GoldenItem] = []
+    while len(selected) < limit:
+        added = False
+        for difficulty in ("easy", "medium", "brutal"):
+            if grouped[difficulty]:
+                selected.append(grouped[difficulty].pop(0))
+                added = True
+                if len(selected) == limit:
+                    break
+        if not added:
+            break
+    return selected
+
+
+def _ordered_rows(
+    items: list[GoldenItem],
+    rows_by_id: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    return [rows_by_id[item.id] for item in items if item.id in rows_by_id]
+
+
+def _persist_progress(
+    items: list[GoldenItem],
+    rows_by_id: dict[str, dict[str, Any]],
+    metadata: dict[str, Any],
+    summary_path: Path,
+    per_question_path: Path,
+) -> None:
+    rows = _ordered_rows(items, rows_by_id)
+    _write_json(summary_path, _summary(rows, metadata))
+    _write_jsonl(per_question_path, rows)
+
+
+def _breakdown(rows: list[dict[str, Any]], field: str) -> dict[str, Any]:
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        groups[str(row[field])].append(row)
+    return {key: aggregate_metrics(group) for key, group in sorted(groups.items())}
+
+
+def _load_existing_rows(path: Path, fingerprint: str) -> dict[str, dict[str, Any]]:
+    if not path.exists():
+        return {}
+    rows: dict[str, dict[str, Any]] = {}
+    with path.open(encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if row.get("run_fingerprint") != fingerprint:
+                raise ValueError(
+                    f"{path}:{line_number} belongs to a different configuration. "
+                    "Use a new --name to avoid mixing evaluation runs."
+                )
+            missing_timing_fields = {"llm_latency_ms", "wait_ms", "latency_ms"} - row.keys()
+            if missing_timing_fields:
+                raise ValueError(
+                    f"{path}:{line_number} predates latency attribution "
+                    f"({', '.join(sorted(missing_timing_fields))}). "
+                    "Use a new --name; the existing results were left unchanged."
+                )
+            item_id = str(row["id"])
+            if item_id in rows:
+                raise ValueError(f"Duplicate evaluation result for id={item_id}.")
+            rows[item_id] = row
+    return rows
+
+
+def _price(
+    config: PipelineConfig,
+    role: str,
+    input_tokens: int,
+    output_tokens: int,
+) -> float:
+    prices = config.prices_per_million_tokens[role]
+    return (
+        input_tokens * prices["input"] + output_tokens * prices["output"]
+    ) / 1_000_000
+
+
+def _make_judge(config: PipelineConfig, root: Path) -> CachedChatModel:
+    from referee_rag.generation.llm import make_llm
+
+    model = make_llm(
+        config.judge_model,
+        temperature=config.temperature,
+        thinking_level=config.thinking_level,
+        max_output_tokens=config.max_output_tokens,
+    )
+    return CachedChatModel(
+        model,
+        model_name=config.judge_model,
+        prompt_version=config.judge_prompt_version,
+        temperature=config.temperature,
+        cache_dir=root / config.llm_cache_path,
+        requests_per_minute=config.requests_per_minute["judge"],
+        retries=config.rate_limit_retries,
+    )
+
+
+def _make_generator(config: PipelineConfig, root: Path) -> CachedChatModel:
+    from referee_rag.generation.llm import make_llm
+
+    model = make_llm(
+        config.generator_model,
+        temperature=config.temperature,
+        thinking_level=config.thinking_level,
+        max_output_tokens=config.max_output_tokens,
+    )
+    return CachedChatModel(
+        model,
+        model_name=config.generator_model,
+        prompt_version=config.prompt_version,
+        temperature=config.temperature,
+        cache_dir=root / config.llm_cache_path,
+        requests_per_minute=config.requests_per_minute["generator"],
+        retries=config.rate_limit_retries,
+    )
+
+
+def _judge_answer(
+    judge: CachedChatModel,
+    question: str,
+    expected_ruling: str,
+    ruling: str,
+    explanation: str,
+) -> tuple[str | None, str | None, int, int, int, float, float, str | None]:
+    """Judge one answer, retrying malformed structured output once."""
+
+    prompt = JUDGE_PROMPT.format(
+        question=question,
+        expected_ruling=expected_ruling,
+        ruling=ruling,
+        explanation=explanation,
+    )
+    structured = judge.with_structured_output(
+        JudgeModel,
+        method="json_schema",
+        include_raw=True,
+    )
+    total_input = 0
+    total_output = 0
+    cache_hits = 0
+    llm_latency_ms = 0.0
+    wait_ms = 0.0
+    parse_error: str | None = None
+    for attempt in range(2):
+        result = structured.invoke([HumanMessage(content=prompt)])
+        raw = result.get("raw") if isinstance(result, dict) else None
+        usage = getattr(raw, "usage_metadata", None)
+        if isinstance(usage, dict):
+            total_input += int(usage.get("input_tokens", 0))
+            total_output += int(usage.get("output_tokens", 0))
+        if isinstance(result, dict) and result.get("_cache_hit"):
+            cache_hits += 1
+        if isinstance(result, dict):
+            llm_latency_ms += float(result.get("_llm_latency_ms", 0.0))
+            wait_ms += float(result.get("_wait_ms", 0.0))
+        parse_error_value = result.get("parsing_error") if isinstance(result, dict) else None
+        parsed = result.get("parsed") if isinstance(result, dict) else result
+        if parse_error_value is None:
+            try:
+                model = (
+                    parsed
+                    if isinstance(parsed, JudgeModel)
+                    else JudgeModel.model_validate(parsed)
+                )
+                return (
+                    model.verdict,
+                    model.reason,
+                    total_input,
+                    total_output,
+                    cache_hits,
+                    llm_latency_ms,
+                    wait_ms,
+                    None,
+                )
+            except (TypeError, ValueError) as error:
+                parse_error = str(error)
+        else:
+            parse_error = str(parse_error_value)
+        if attempt == 0:
+            prompt += JUDGE_RETRY_INSTRUCTION
+    return (
+        None,
+        None,
+        total_input,
+        total_output,
+        cache_hits,
+        llm_latency_ms,
+        wait_ms,
+        parse_error,
+    )
+
+
+def _build_result(
+    item: GoldenItem,
+    expected_groups: list[set[str]],
+    config: PipelineConfig,
+    fingerprint: str,
+    retriever: Any,
+    generator: CachedChatModel,
+    judge: CachedChatModel,
+) -> dict[str, Any]:
+    answer = run_pipeline(
+        item.question,
+        config,
+        retriever=retriever,
+        llm=generator,
+    )
+    retrieved_ids = {chunk.id for chunk in answer.retrieved_chunks}
+    ordered_retrieved_ids = [chunk.id for chunk in answer.retrieved_chunks]
+    expected_ids = set().union(*expected_groups) if expected_groups else set()
+    retrieval_hit = retrieval_hit_at_k(expected_ids, ordered_retrieved_ids, config.top_k)
+    mrr = mean_reciprocal_rank(expected_ids, ordered_retrieved_ids)
+    citation = citation_metrics(
+        expected_groups,
+        answer.cited_chunk_ids,
+        retrieved_ids,
+    )
+    judge_verdict: str | None = None
+    judge_reason: str | None = None
+    judge_parse_error: str | None = None
+    judge_input_tokens = 0
+    judge_output_tokens = 0
+    judge_cache_hits = 0
+    judge_llm_latency_ms = 0.0
+    judge_wait_ms = 0.0
+    if item.answerable:
+        if answer.abstained:
+            judge_verdict = "incorrect"
+            judge_reason = (
+                "The system abstained on an answerable item, so the judge was skipped."
+            )
+        else:
+            (
+                judge_verdict,
+                judge_reason,
+                judge_input_tokens,
+                judge_output_tokens,
+                judge_cache_hits,
+                judge_llm_latency_ms,
+                judge_wait_ms,
+                judge_parse_error,
+            ) = _judge_answer(
+                judge,
+                item.question,
+                item.expected_ruling,
+                answer.ruling,
+                answer.explanation,
+            )
+    input_tokens = answer.input_tokens + judge_input_tokens
+    output_tokens = answer.output_tokens + judge_output_tokens
+    llm_latency_ms = answer.llm_latency_ms + judge_llm_latency_ms
+    wait_ms = answer.wait_ms + judge_wait_ms
+    would_cost = _price(
+        config,
+        "generator",
+        answer.input_tokens,
+        answer.output_tokens,
+    ) + _price(config, "judge", judge_input_tokens, judge_output_tokens)
+    row: dict[str, Any] = {
+        "id": item.id,
+        "difficulty": item.difficulty,
+        "category": item.category,
+        "split": item.split,
+        "question": item.question,
+        "expected_ruling": item.expected_ruling,
+        "expected_clauses": [
+            f"{citation.source}:{citation.clause}"
+            for citation in item.expected_citations
+        ],
+        "answerable": item.answerable,
+        "ruling": answer.ruling,
+        "explanation": answer.explanation,
+        "abstained": answer.abstained,
+        "confidence": answer.confidence,
+        "cited_chunk_ids": answer.cited_chunk_ids,
+        "invalid_citation_ids": answer.invalid_citation_ids,
+        "retrieved_chunks": [
+            chunk.model_dump(mode="json") for chunk in answer.retrieved_chunks
+        ],
+        "retrieval_hit_at_5": float(retrieval_hit),
+        "mrr": mrr,
+        **citation,
+        "abstention_accuracy": abstention_accuracy(item.answerable, answer.abstained),
+        "judge_verdict": judge_verdict,
+        "judge_reason": judge_reason,
+        "judge_parse_error": judge_parse_error,
+        "llm_latency_ms": llm_latency_ms,
+        "wait_ms": wait_ms,
+        "latency_ms": llm_latency_ms + wait_ms,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "generator_input_tokens": answer.input_tokens,
+        "generator_output_tokens": answer.output_tokens,
+        "judge_input_tokens": judge_input_tokens,
+        "judge_output_tokens": judge_output_tokens,
+        "cost_usd": 0.0 if config.free_tier else would_cost,
+        "would_cost_usd": would_cost,
+        "cache_hits": answer.cache_hits + judge_cache_hits,
+        "parse_error": answer.parse_error,
+        "run_fingerprint": fingerprint,
+    }
+    return row
+
+
+def _summary(rows: list[dict[str, Any]], metadata: dict[str, Any]) -> dict[str, Any]:
+    by_split_difficulty: dict[str, Any] = {}
+    for split in sorted({str(row["split"]) for row in rows}):
+        by_split_difficulty[split] = _breakdown(
+            [row for row in rows if row["split"] == split],
+            "difficulty",
+        )
+    return {
+        **metadata,
+        "overall": aggregate_metrics(rows),
+        "by_difficulty": _breakdown(rows, "difficulty"),
+        "by_category": _breakdown(rows, "category"),
+        "by_split": _breakdown(rows, "split"),
+        "by_split_difficulty": by_split_difficulty,
+        "judge_parse_error_count": sum(bool(row.get("judge_parse_error")) for row in rows),
+        "answer_parse_error_count": sum(bool(row.get("parse_error")) for row in rows),
+    }
+
+
+def _print_summary(summary: dict[str, Any]) -> None:
+    print("SUMMARY_OVERALL")
+    print(json.dumps(summary["overall"], sort_keys=True))
+    for heading in ("by_difficulty", "by_category", "by_split"):
+        print(heading.upper())
+        for key, metrics in summary[heading].items():
+            print(f"{key} {json.dumps(metrics, sort_keys=True)}")
+    print("RESULTS_BY_SPLIT_AND_DIFFICULTY")
+    print(
+        "split difficulty correct partially_correct incorrect citation_hit "
+        "citation_recall invalid_citation_rate abstention_accuracy "
+        "false_abstain_rate retrieval_hit_at_5 mean_latency_ms mean_wait_ms"
+    )
+    for split, groups in summary["by_split_difficulty"].items():
+        for difficulty, metrics in groups.items():
+            verdicts = metrics["ruling_correct"]
+            values = (
+                split,
+                difficulty,
+                verdicts["correct"],
+                verdicts["partially_correct"],
+                verdicts["incorrect"],
+                metrics["citation_hit"],
+                metrics["citation_recall"],
+                metrics["invalid_citation_rate"],
+                metrics["abstention_accuracy"],
+                metrics["false_abstain_rate"],
+                metrics["retrieval_hit_at_5"],
+                metrics["mean_latency_ms"],
+                metrics["mean_wait_ms"],
+            )
+            print(" ".join("NA" if value is None else str(value) for value in values))
+
+
+def _print_incorrect_dev(rows: list[dict[str, Any]]) -> None:
+    incorrect = [
+        row
+        for row in rows
+        if row["split"] == "dev"
+        and row["answerable"]
+        and row["judge_verdict"] == "incorrect"
+    ]
+    print(f"INCORRECT_DEV_ANSWERS count={len(incorrect)}")
+    for row in incorrect:
+        question = " ".join(str(row["question"]).split())
+        question = question[:120] + ("..." if len(question) > 120 else "")
+        expected = " ".join(str(row["expected_ruling"]).split())
+        ruling = " ".join(str(row["ruling"]).split())
+        print(
+            f"id={row['id']} question={question} "
+            f"expected={expected} system={ruling}"
+        )
+
+
+def _print_smoke_result(item: GoldenItem, row: dict[str, Any]) -> None:
+    print(f"SMOKE id={item.id} difficulty={item.difficulty}")
+    print(f"question={item.question}")
+    print(f"ruling={row['ruling']}")
+    print(f"abstained={row['abstained']}")
+    print(f"cited_ids={row['cited_chunk_ids']}")
+    print(f"expected_clauses={row['expected_clauses']}")
+    print(
+        f"tokens=input:{row['input_tokens']} output:{row['output_tokens']} "
+        f"llm_latency_ms={row['llm_latency_ms']:.1f} "
+        f"wait_ms={row['wait_ms']:.1f} latency_ms={row['latency_ms']:.1f}"
+    )
+    print(
+        f"judge_verdict={row['judge_verdict']} "
+        f"judge_reason={row['judge_reason'] or row['judge_parse_error'] or 'not judged'}"
+    )
+
+
+def run_evaluation(
+    *,
+    config: PipelineConfig,
+    name: str,
+    split: str,
+    limit: int | None = None,
+    smoke: bool = False,
+    langsmith: bool = False,
+) -> int:
+    items = _read_golden_items()
+    expected_by_item = _resolved_groups(items)
+    selected = (
+        _select_smoke_items(items)
+        if smoke
+        else [item for item in items if split == "all" or item.split == split]
+    )
+    if limit is not None:
+        selected = (
+            _select_stratified(selected, limit)
+            if split == "dev"
+            else selected[:limit]
+        )
+    if not selected:
+        raise ValueError(f"No golden questions selected for split={split}.")
+
+    if not INDEX_MANIFEST_PATH.is_file():
+        raise FileNotFoundError(f"Index manifest is missing: {INDEX_MANIFEST_PATH}")
+    index_manifest = _read_json(INDEX_MANIFEST_PATH)
+    git_commit = _git_commit()
+    config_data = config.model_dump(mode="json")
+    metadata = {
+        "name": name,
+        "embedding_model": index_manifest.get("embedding_model"),
+        "chunking_version": index_manifest.get("chunking_version"),
+        "git_commit": git_commit,
+        "index_manifest": index_manifest,
+        "prompt_versions": {
+            "generation": config.prompt_version,
+            "judge": config.judge_prompt_version,
+        },
+    }
+    fingerprint_data = {
+        "config": config_data,
+        "metadata": metadata,
+        "golden_ids": [item.id for item in items],
+    }
+    fingerprint = json.dumps(fingerprint_data, sort_keys=True, ensure_ascii=False)
+    import hashlib
+
+    fingerprint = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
+
+    output_dir = ROOT / "eval" / "results" / name
+    output_dir.mkdir(parents=True, exist_ok=True)
+    config_output = {
+        **config_data,
+        **metadata,
+        "run_fingerprint": fingerprint,
+    }
+    config_path = output_dir / "config.json"
+    if config_path.exists():
+        current = _read_json(config_path)
+        if current.get("run_fingerprint") != fingerprint:
+            raise ValueError(
+                f"{config_path} belongs to a different evaluation. Use a new --name."
+            )
+    else:
+        _write_json(config_path, config_output)
+
+    per_question_path = output_dir / "per_question.jsonl"
+    existing = _load_existing_rows(per_question_path, fingerprint)
     try:
-        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
-    except Exception:
-        return "unknown"
+        check_configured_models(config, root=ROOT)
+    except MissingConfiguredModelsError as error:
+        print(f"MODEL_CHECK_FAILED missing={error.missing}")
+        return 2
+    except RuntimeError as error:
+        print(f"MODEL_CHECK_BLOCKED: {error}")
+        return 2
+
+    tracing_enabled = (
+        bool(os.environ.get("LANGSMITH_API_KEY"))
+        and os.environ.get("LANGSMITH_TRACING", "").casefold() in {"true", "1", "yes"}
+    )
+    if not tracing_enabled:
+        os.environ["LANGSMITH_TRACING"] = "false"
+        os.environ.pop("LANGCHAIN_TRACING_V2", None)
+    print(f"LANGSMITH_TRACING_ENABLED={str(tracing_enabled).lower()}")
+
+    from referee_rag.pipeline import _default_retriever
+
+    generator = _make_generator(config, ROOT)
+    judge = _make_judge(config, ROOT)
+    retriever = _default_retriever()
+    processed_count = 0
+    cached_call_count = 0
+    try:
+        for position, item in enumerate(selected, start=1):
+            if item.id in existing:
+                row = existing[item.id]
+                cached_call_count += int(row.get("cache_hits", 0))
+                print(
+                    f"progress={position}/{len(selected)} id={item.id} "
+                    f"status=already_complete cached_calls={row.get('cache_hits', 0)}"
+                )
+                if smoke:
+                    _print_smoke_result(item, row)
+                continue
+            try:
+                row = _build_result(
+                    item,
+                    expected_by_item[item.id],
+                    config,
+                    fingerprint,
+                    retriever,
+                    generator,
+                    judge,
+                )
+            except DailyQuotaExhaustedError as error:
+                print(
+                    f"DAILY_QUOTA_STOPPED: {error} "
+                    "Progress is saved; rerun the same command to resume later."
+                )
+                _persist_progress(
+                    items,
+                    existing,
+                    metadata,
+                    output_dir / "summary.json",
+                    per_question_path,
+                )
+                return 3
+            except TransientModelRetriesExhausted as error:
+                print(
+                    f"TRANSIENT_MODEL_FAILURE: {error} "
+                    "Progress is saved; rerun the same command to resume."
+                )
+                _persist_progress(
+                    items,
+                    existing,
+                    metadata,
+                    output_dir / "summary.json",
+                    per_question_path,
+                )
+                return 4
+            existing[item.id] = row
+            processed_count += 1
+            cached_call_count += int(row["cache_hits"])
+            rows = _ordered_rows(items, existing)
+            _write_jsonl(per_question_path, rows)
+            print(
+                f"progress={position}/{len(selected)} id={item.id} "
+                f"status=complete cached_calls={row['cache_hits']}"
+            )
+            if smoke:
+                _print_smoke_result(item, row)
+    finally:
+        retriever.close()
+
+    rows = _ordered_rows(items, existing)
+    summary = _summary(rows, metadata)
+    _write_json(output_dir / "summary.json", summary)
+    print(f"completed_questions={len(rows)} new_questions={processed_count}")
+    print(f"cached_llm_calls_served={cached_call_count}")
+    _print_summary(summary)
+    if split == "all" and len(rows) == len(items):
+        _print_incorrect_dev(rows)
+    if langsmith:
+        _run_langsmith_if_requested(name, items, rows, output_dir)
+    return 0
 
 
-def read_golden(path: Path) -> list[GoldenItem]:
-    """Read a JSON Lines golden set."""
+def _run_langsmith_if_requested(
+    name: str,
+    items: list[GoldenItem],
+    rows: list[dict[str, Any]],
+    output_dir: Path,
+) -> None:
+    from dotenv import load_dotenv
 
-    items: list[GoldenItem] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            items.append(GoldenItem.model_validate_json(line))
-    return items
+    load_dotenv(ROOT / ".env", override=False)
+    if not os.environ.get("LANGSMITH_API_KEY") or os.environ.get(
+        "LANGSMITH_TRACING", ""
+    ).casefold() not in {"true", "1", "yes"}:
+        print("LANGSMITH_SKIPPED: LANGSMITH_API_KEY and LANGSMITH_TRACING are required.")
+        return
+    row_by_id = {row["id"]: row for row in rows}
+    if any(item.id not in row_by_id for item in items):
+        print("LANGSMITH_SKIPPED: run the complete golden set before uploading an experiment.")
+        return
+
+    from langsmith import Client, evaluate
+
+    client = Client()
+    dataset_name = f"{name}_golden_set"
+    datasets = list(client.list_datasets(dataset_name=dataset_name))
+    if datasets:
+        dataset = datasets[0]
+    else:
+        dataset = client.create_dataset(
+            dataset_name=dataset_name,
+            description="Golden set for the referee-rag evaluation baseline.",
+        )
+    existing_examples = list(client.list_examples(dataset_id=dataset.id))
+    existing_ids = {
+        str(example.inputs.get("id"))
+        for example in existing_examples
+        if isinstance(example.inputs, dict) and example.inputs.get("id") is not None
+    }
+    for item in items:
+        if item.id in existing_ids:
+            continue
+        client.create_example(
+            inputs={"id": item.id, "question": item.question},
+            outputs={
+                "expected_ruling": item.expected_ruling,
+                "answerable": item.answerable,
+            },
+            dataset_id=dataset.id,
+        )
+
+    def cached_target(inputs: dict[str, Any]) -> dict[str, Any]:
+        row = row_by_id[str(inputs["id"])]
+        return {
+            "ruling": row["ruling"],
+            "explanation": row["explanation"],
+            "abstained": row["abstained"],
+        }
+
+    evaluate(
+        cached_target,
+        data=dataset_name,
+        experiment_prefix=name,
+        metadata={"result_dir": str(output_dir)},
+    )
+    print(f"LANGSMITH_EXPERIMENT_CREATED name={name}")
 
 
-def average(items: Iterable[float]) -> float:
-    """Return a stable arithmetic mean."""
-
-    values = list(items)
-    return sum(values) / len(values) if values else 0.0
-
-
-def main() -> None:
-    """Evaluate repeated runs and write local result artifacts."""
-
-    parser = argparse.ArgumentParser()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="baseline")
-    parser.add_argument("--name", default="baseline_v1")
+    parser.add_argument("--name", required=True)
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--split", choices=("dev", "test", "all"), default="all")
     parser.add_argument("--langsmith", action="store_true")
-    parser.add_argument("--repeat", type=int, default=1)
-    parser.add_argument("--golden", type=Path, default=Path("eval/golden_set.example.jsonl"))
-    args = parser.parse_args()
-
-    config = load_config(args.config)
-    items = read_golden(args.golden)
-    if args.langsmith:
-        upload_dataset(args.name, [item.model_dump() for item in items])
-
-    output = Path("eval/results") / args.name
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "config.json").write_text(json.dumps({
-        "config_name": args.config,
-        **config.model_dump(),
-        "git_commit": git_commit(),
-    }, indent=2), encoding="utf-8")
-
-    per_question = output / "per_question.jsonl"
-    summary: dict[str, dict[str, float]] = {}
-    for split in sorted(set(item.split for item in items)):
-        rows: list[dict] = []
-        for item in (entry for entry in items if entry.split == split):
-            for repeat in range(args.repeat):
-                response = run_pipeline(item.question, config)
-                citations = [citation.id for citation in response.citations]
-                retrieved = [chunk.id for chunk in response.retrieved_chunks]
-                row = {
-                    "id": item.id,
-                    "category": item.category,
-                    "split": split,
-                    "repeat": repeat,
-                    "recall_at_k": recall_at_k(set(item.expected_citations), retrieved, config.top_k),
-                    "mrr": mean_reciprocal_rank(set(item.expected_citations), retrieved),
-                    "citation_accuracy": citation_accuracy(set(item.expected_citations), citations),
-                    "abstention_accuracy": abstention_accuracy(item.answerable, response.abstained),
-                    "response": response.model_dump(),
-                }
-                rows.append(row)
-        with per_question.open("a", encoding="utf-8") as handle:
-            for row in rows:
-                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-        metric_names = ["recall_at_k", "mrr", "citation_accuracy", "abstention_accuracy"]
-        summary[split] = {name: average(row[name] for row in rows) for name in metric_names}
-
-    (output / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-
-    if args.langsmith:
-        run_experiment(args.name, args.name, lambda inputs: run_pipeline(inputs["question"], config).model_dump())
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help="Run one dev item from each difficulty: easy, medium and brutal.",
+    )
+    args = parser.parse_args(argv)
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be positive.")
+    if args.smoke and args.split not in {"all", "dev"}:
+        parser.error("--smoke only runs dev items.")
+    smoke_run = args.smoke or (args.limit == 3 and args.split == "dev")
+    try:
+        config = load_config(args.config)
+        return run_evaluation(
+            config=config,
+            name=args.name,
+            split="dev" if smoke_run else args.split,
+            limit=args.limit,
+            smoke=smoke_run,
+            langsmith=args.langsmith,
+        )
+    except (FileNotFoundError, ValueError) as error:
+        print(f"EVALUATION_BLOCKED: {error}")
+        return 2
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

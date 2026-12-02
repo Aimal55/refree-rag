@@ -6,15 +6,15 @@ from pathlib import Path
 from fastapi import APIRouter
 
 from ..pipeline import run_pipeline
-from ..schemas import AskRequest, AskResponse
+from ..schemas import AnswerResult, AskRequest
 
 router = APIRouter()
 FEEDBACK_PATH = Path("feedback.jsonl")
 EVAL_RESULTS = Path("eval/results")
 
 
-@router.post("/ask", response_model=AskResponse)
-def ask(request: AskRequest) -> AskResponse:
+@router.post("/ask", response_model=AnswerResult)
+def ask(request: AskRequest) -> AnswerResult:
     """Answer one question through the single pipeline entry point."""
 
     return run_pipeline(request.question, request.config)

@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from fastembed import TextEmbedding
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import Distance, PointStruct, VectorParams
+
+from ..schemas import Chunk
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -16,7 +19,12 @@ def load_config(path: Path) -> dict[str, Any]:
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(config, dict):
         raise ValueError(f"Ingestion config must be a mapping: {path}")
-    for key in ("embedding_model", "embedding_cache_path", "qdrant_local_path", "qdrant_collection"):
+    for key in (
+        "embedding_model",
+        "embedding_cache_path",
+        "qdrant_local_path",
+        "qdrant_collection",
+    ):
         if not config.get(key):
             raise ValueError(f"Missing ingestion setting: {key}")
     return config
@@ -72,7 +80,7 @@ def replace_collection(
             vector=vector.tolist() if hasattr(vector, "tolist") else list(vector),
             payload=chunk,
         )
-        for chunk, vector in zip(chunks, vectors)
+        for chunk, vector in zip(chunks, vectors, strict=True)
     ]
     client.upsert(collection_name=collection, points=points, wait=True)
     return dimension
@@ -112,3 +120,52 @@ def search(
             }
         )
     return results
+
+
+class LocalDenseRetriever:
+    """FastEmbed and persistent local Qdrant adapter used by the baseline."""
+
+    def __init__(self, root: Path, config_path: Path) -> None:
+        config = load_config(config_path)
+        self.collection = str(config["qdrant_collection"])
+        self.model = TextEmbedding(
+            model_name=str(config["embedding_model"]),
+            cache_dir=str(root / str(config["embedding_cache_path"])),
+        )
+        self.client = open_local_client(root / str(config["qdrant_local_path"]))
+        if not self.client.collection_exists(self.collection):
+            self.client.close()
+            raise FileNotFoundError(
+                f"Local Qdrant collection is missing: {self.collection}"
+            )
+
+    def retrieve(self, query: str, top_k: int) -> list[Chunk]:
+        """Return the top-k dense results as shared chunk models."""
+
+        hits = search(self.client, self.collection, self.model, query, top_k)
+        chunks: list[Chunk] = []
+        for hit in hits:
+            payload = hit["payload"]
+            chunks.append(
+                Chunk(
+                    id=str(hit["id"]),
+                    source=str(hit["source"]),
+                    law=str(payload.get("law") or ""),
+                    law_title=str(payload.get("law_title") or ""),
+                    clause=str(hit["clause"]),
+                    section_title=str(payload.get("section_title") or ""),
+                    status=str(payload.get("status") or ""),
+                    text=str(payload.get("text") or ""),
+                    context=str(payload.get("context") or ""),
+                    priority=int(payload.get("priority", 100)),
+                    supersedes=[str(item) for item in payload.get("supersedes", [])],
+                    score=float(hit["score"]),
+                    found_by=["dense"],
+                )
+            )
+        return chunks
+
+    def close(self) -> None:
+        """Close the local Qdrant client."""
+
+        self.client.close()

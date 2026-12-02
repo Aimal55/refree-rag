@@ -1,15 +1,51 @@
-"""Single public entry point for the referee RAG pipeline."""
+"""Single public entry point for the retrieve-generate RAG baseline."""
 
-import time
-
-from sentence_transformers import SentenceTransformer
+from pathlib import Path
 
 from .config import load_config
 from .graph.build import build_graph
-from .generation.llm import make_llm
-from .retrieval.dense import DenseRetriever
-from .schemas import AskResponse, PipelineConfig, TraceStep
-from .settings import settings
+from .schemas import AnswerResult, PipelineConfig, RetrievedChunk
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _default_retriever():
+    from .retrieval.local_dense import LocalDenseRetriever
+
+    return LocalDenseRetriever(
+        ROOT,
+        ROOT / "configs" / "ingestion.yaml",
+    )
+
+
+def _default_generator(config: PipelineConfig):
+    from .generation.llm import make_llm
+    from .generation.runtime import CachedChatModel
+
+    model = make_llm(
+        config.generator_model,
+        temperature=config.temperature,
+        thinking_level=config.thinking_level,
+        max_output_tokens=config.max_output_tokens,
+    )
+    return CachedChatModel(
+        model,
+        model_name=config.generator_model,
+        prompt_version=config.prompt_version,
+        temperature=config.temperature,
+        cache_dir=ROOT / config.llm_cache_path,
+        requests_per_minute=config.requests_per_minute["generator"],
+        retries=config.rate_limit_retries,
+    )
+
+
+def _generator_cost(config: PipelineConfig, input_tokens: int, output_tokens: int) -> float:
+    if config.free_tier:
+        return 0.0
+    prices = config.prices_per_million_tokens["generator"]
+    return (
+        input_tokens * prices["input"] + output_tokens * prices["output"]
+    ) / 1_000_000
 
 
 def run_pipeline(
@@ -17,39 +53,54 @@ def run_pipeline(
     config: PipelineConfig | None = None,
     retriever: object | None = None,
     llm: object | None = None,
-) -> AskResponse:
-    """Run retrieval and generation and return the stable response shape."""
+) -> AnswerResult:
+    """Run dense retrieval followed by structured answer generation."""
 
-    pipeline_config = config or load_config("baseline")
-    if retriever is None:
-        embeddings = SentenceTransformer(pipeline_config.embedding_model)
-        retriever = DenseRetriever(embeddings, settings.qdrant_url, settings.qdrant_collection)
-    if llm is None:
-        llm = make_llm(pipeline_config.model)
-
-    started = time.perf_counter()
-    initial = {
-        "question": question,
-        "config": pipeline_config,
-        "chunks": [],
-        "trace": [],
-        "cost_usd": 0.0,
-    }
-    final = build_graph(retriever, llm).invoke(initial)
-    latency = (time.perf_counter() - started) * 1000
-
-    trace = list(final.get("trace", []))
-    trace.append(TraceStep(step="total", status="done", duration_ms=latency, detail="pipeline"))
-    return AskResponse(
+    pipeline_config = config if config is not None else load_config("baseline")
+    selected_retriever = retriever if retriever is not None else _default_retriever()
+    selected_llm = llm if llm is not None else _default_generator(pipeline_config)
+    final = build_graph(selected_retriever, selected_llm).invoke(
+        {
+            "question": question,
+            "config": pipeline_config,
+            "chunks": [],
+            "trace": [],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_hits": 0,
+            "llm_latency_ms": 0.0,
+            "wait_ms": 0.0,
+        }
+    )
+    input_tokens = int(final.get("input_tokens", 0))
+    output_tokens = int(final.get("output_tokens", 0))
+    llm_latency_ms = float(final.get("llm_latency_ms", 0.0))
+    wait_ms = float(final.get("wait_ms", 0.0))
+    chunks = final.get("chunks", [])
+    return AnswerResult(
         ruling=str(final.get("ruling", "")),
         explanation=str(final.get("explanation", "")),
         abstained=bool(final.get("abstained", True)),
         confidence=str(final.get("confidence", "low")),
-        verified=bool(final.get("verified", False)),
-        citations=list(final.get("citations", [])),
-        retrieved_chunks=list(final.get("chunks", [])),
-        trace=trace,
-        latency_ms=latency,
-        cost_usd=float(final.get("cost_usd", 0.0)),
-        freshness_note=None,
+        cited_chunk_ids=list(final.get("cited_chunk_ids", [])),
+        invalid_citation_ids=list(final.get("invalid_citation_ids", [])),
+        retrieved_chunks=[
+            RetrievedChunk(
+                id=chunk.id,
+                source=chunk.source,
+                clause=chunk.clause,
+                status=chunk.status,
+                score=chunk.score,
+            )
+            for chunk in chunks
+        ],
+        trace=list(final.get("trace", [])),
+        llm_latency_ms=llm_latency_ms,
+        wait_ms=wait_ms,
+        latency_ms=llm_latency_ms + wait_ms,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_usd=_generator_cost(pipeline_config, input_tokens, output_tokens),
+        parse_error=final.get("parse_error"),
+        cache_hits=int(final.get("cache_hits", 0)),
     )

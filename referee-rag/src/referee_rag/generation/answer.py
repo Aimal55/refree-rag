@@ -1,49 +1,35 @@
-"""Structured answer generation from retrieved context."""
+"""Structured answer schemas and context rendering."""
 
-from typing import Protocol
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ..schemas import Chunk, Citation
+from ..schemas import Chunk
 
 
 class AnswerModel(BaseModel):
-    """Internal structured result from the language model."""
+    """Fields required from the answer-generation model."""
 
-    ruling: str
-    explanation: str
+    ruling: str = Field(description="One short sentence with the ruling.")
+    explanation: str = Field(description="A concise explanation grounded in context.")
     abstained: bool
-    confidence: str
-    citations: list[Citation] = Field(default_factory=list)
+    confidence: Literal["high", "medium", "low"]
+    cited_chunk_ids: list[str] = Field(
+        description="IDs of retrieved chunks that support the response."
+    )
 
 
-class StructuredLLM(Protocol):
-    """Minimal interface for structured generation."""
+class JudgeModel(BaseModel):
+    """Verdict returned by the ruling evaluator."""
 
-    def with_structured_output(self, schema: type[BaseModel]) -> object:
-        """Bind a Pydantic output schema."""
-        ...
+    verdict: Literal["correct", "partially_correct", "incorrect"]
+    reason: str = Field(description="One sentence explaining the verdict.")
 
 
 def format_context(chunks: list[Chunk]) -> str:
-    """Format citations and text for the prompt."""
+    """Format retrieved chunks without adding source-precedence rules."""
 
-    lines: list[str] = []
-    for chunk in chunks:
-        lines.append(
-            f"[id={chunk.id}] source={chunk.source} Law={chunk.law} clause={chunk.clause}\n{chunk.text}"
-        )
-    return "\n\n".join(lines)
-
-
-def estimate_cost(response: object) -> float:
-    """Estimate cost from LangChain usage metadata when exposed."""
-
-    usage = getattr(response, "usage_metadata", None)
-    if not usage:
-        return 0.0
-    input_tokens = int(usage.get("input_tokens", 0))
-    output_tokens = int(usage.get("output_tokens", 0))
-    input_cost_per_token = 3.0 / 1_000_000
-    output_cost_per_token = 15.0 / 1_000_000
-    return input_tokens * input_cost_per_token + output_tokens * output_cost_per_token
+    return "\n\n".join(
+        f"[{chunk.id}] {chunk.source}, {chunk.clause}, {chunk.status}\n{chunk.text}"
+        for chunk in chunks
+    )

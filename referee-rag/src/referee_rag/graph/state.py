@@ -1,4 +1,4 @@
-"""LangGraph state definition for the retrieval pipeline."""
+"""LangGraph state for the retrieve-generate baseline."""
 
 from typing import TypedDict
 
@@ -6,7 +6,7 @@ from ..schemas import Chunk, PipelineConfig, TraceStep
 
 
 class GraphState(TypedDict, total=False):
-    """Mutable state shared across pipeline nodes."""
+    """Data passed between the retrieval and generation nodes."""
 
     question: str
     config: PipelineConfig
@@ -15,7 +15,12 @@ class GraphState(TypedDict, total=False):
     explanation: str
     abstained: bool
     confidence: str
-    verified: bool
-    citations: list
+    cited_chunk_ids: list[str]
+    invalid_citation_ids: list[str]
     trace: list[TraceStep]
-    cost_usd: float
+    input_tokens: int
+    output_tokens: int
+    cache_hits: int
+    llm_latency_ms: float
+    wait_ms: float
+    parse_error: str | None

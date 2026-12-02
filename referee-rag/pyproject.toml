@@ -18,6 +18,8 @@ dependencies = [
   "langgraph==1.2.24",
   "langsmith==0.16.2",
   "langchain-anthropic==1.7.13",
+  "google-genai>=3.6.1",
+  "python-dotenv>=1.1.0",
   "langchain-qdrant==1.2.0",
   "qdrant-client==1.15.1",
   "fastembed==0.9.1",
@@ -27,6 +29,7 @@ dependencies = [
   "httpx==0.28.1",
   "docling==2.154.0",
   "docling-core[chunking]==2.108.0",
+  "langchain-google-genai>=4.5.4",
 ]
 
 [project.optional-dependencies]

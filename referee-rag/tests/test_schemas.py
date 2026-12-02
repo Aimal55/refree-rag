@@ -1,6 +1,7 @@
 """Tests for shared Pydantic response schemas."""
 
-from referee_rag.schemas import AskResponse, PipelineConfig
+from referee_rag.config import load_config
+from referee_rag.schemas import AskResponse
 
 
 def test_ask_response_shape() -> None:
@@ -22,8 +23,10 @@ def test_ask_response_shape() -> None:
     assert response.model_dump().keys() == AskResponse.model_json_schema()["properties"].keys()
 
 
-def test_pipeline_config_defaults() -> None:
-    """Pipeline defaults use a five-chunk dense baseline."""
+def test_pipeline_config_uses_baseline_settings() -> None:
+    """The baseline config uses five dense results and the configured model limits."""
 
-    config = PipelineConfig()
+    config = load_config("baseline")
     assert config.top_k == 5
+    assert config.max_concurrency == 1
+    assert config.requests_per_minute == {"generator": 5, "judge": 5}

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 
 class PipelineConfig(BaseModel):
-    """Feature flags and model choices for one pipeline run."""
+    """Configurable parameters for the retrieve-generate baseline."""
 
     hybrid: bool = False
     metadata_filter: bool = False
@@ -15,9 +15,19 @@ class PipelineConfig(BaseModel):
     rerank: bool = False
     verify: bool = False
     top_k: int = 5
-    model: str = "claude-sonnet-4-20250514"
-    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
-    prompt_version: str = "baseline-v1"
+    generator_model: str
+    judge_model: str
+    temperature: float
+    thinking_level: Literal["minimal", "low", "medium", "high", "xhigh"]
+    max_output_tokens: int
+    prompt_version: str
+    judge_prompt_version: str
+    requests_per_minute: dict[str, int]
+    max_concurrency: int
+    prices_per_million_tokens: dict[str, dict[str, float]]
+    free_tier: bool = True
+    llm_cache_path: str = "data/llm_cache"
+    rate_limit_retries: int = 3
 
 
 class Chunk(BaseModel):
@@ -29,6 +39,7 @@ class Chunk(BaseModel):
     law_title: str = ""
     clause: str = ""
     section_title: str = ""
+    status: str = "law"
     text: str
     context: str = ""
     priority: int = 100
@@ -51,10 +62,41 @@ class Citation(BaseModel):
 class TraceStep(BaseModel):
     """Timing and status for one LangGraph node."""
 
-    step: str
-    status: Literal["done", "skipped"]
+    name: str
+    status: Literal["done", "error"]
     duration_ms: float
     detail: str = ""
+
+
+class RetrievedChunk(BaseModel):
+    """Compact retrieval metadata returned with an answer."""
+
+    id: str
+    source: str
+    clause: str
+    status: str
+    score: float
+
+
+class AnswerResult(BaseModel):
+    """Public answer and runtime details for the two-node pipeline."""
+
+    ruling: str
+    explanation: str
+    abstained: bool
+    confidence: Literal["high", "medium", "low"]
+    cited_chunk_ids: list[str]
+    invalid_citation_ids: list[str]
+    retrieved_chunks: list[RetrievedChunk]
+    trace: list[TraceStep]
+    llm_latency_ms: float
+    wait_ms: float
+    latency_ms: float
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    parse_error: str | None = None
+    cache_hits: int = 0
 
 
 class AskRequest(BaseModel):
@@ -80,13 +122,22 @@ class AskResponse(BaseModel):
     cost_usd: float
 
 
+class ExpectedCitation(BaseModel):
+    """A source, Law and clause expected for one golden question."""
+
+    source: str
+    law: str | None = None
+    clause: str
+
+
 class GoldenItem(BaseModel):
     """One evaluation example, including optional split information."""
 
     id: str
+    difficulty: Literal["easy", "medium", "brutal"]
     category: str
     question: str
     expected_ruling: str
-    expected_citations: list[str]
+    expected_citations: list[ExpectedCitation]
     answerable: bool
     split: str = "dev"

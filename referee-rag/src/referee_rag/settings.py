@@ -2,12 +2,13 @@
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import SecretStr
 
 
 class Settings(BaseSettings):
     """Runtime settings loaded from environment variables."""
 
-    anthropic_api_key: str = ""
+    google_api_key: SecretStr = SecretStr("")
     langsmith_tracing: bool = False
     langsmith_api_key: str = ""
     langsmith_project: str = "referee-rag"
