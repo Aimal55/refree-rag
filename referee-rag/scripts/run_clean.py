@@ -30,7 +30,12 @@ def count_lines(text: str, limit: int = 40) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Clean parsed IFAB markdown")
-    parser.parse_args()
+    parser.add_argument(
+        "--summary-only",
+        action="store_true",
+        help="Print validation and counts without excerpts from document text.",
+    )
+    args = parser.parse_args()
 
     laws_markdown = (PROCESSED / "laws_book.md").read_text(encoding="utf-8")
     records, raw_law_words = clean_law_records(laws_markdown, PROCESSED / "page_law_map.json")
@@ -50,25 +55,27 @@ def main() -> None:
     for number in (33, 34):
         print(CLEAN / f"circular_{number}.jsonl")
 
-    side80 = next(record for record in records if record["side"] == 80)
-    print(f"\nSIDE_80_FIRST_15_LINES word_count={side80['word_count']}")
-    print(count_lines(str(side80["text"]), 15))
+    if not args.summary_only:
+        side80 = next(record for record in records if record["side"] == 80)
+        print(f"\nSIDE_80_FIRST_15_LINES word_count={side80['word_count']}")
+        print(count_lines(str(side80["text"]), 15))
 
-    side116 = next(record for record in records if record["side"] == 116)
-    side117 = next(record for record in records if record["side"] == 117)
-    print("\nLAW12_SIDE_116_LAST_8_LINES")
-    print("\n".join(str(side116["text"]).splitlines()[-8:]))
-    print("LAW12_SIDE_117_FIRST_8_LINES")
-    print("\n".join(str(side117["text"]).splitlines()[:8]))
+        side116 = next(record for record in records if record["side"] == 116)
+        side117 = next(record for record in records if record["side"] == 117)
+        print("\nLAW12_SIDE_116_LAST_8_LINES")
+        print("\n".join(str(side116["text"]).splitlines()[-8:]))
+        print("LAW12_SIDE_117_FIRST_8_LINES")
+        print("\n".join(str(side117["text"]).splitlines()[:8]))
 
-    _circular_number, _circular_markdown, circular_records = circular_outputs[0]
-    print("\nCIRCULAR_33_PAGE_1_FIRST_25_LINES")
-    print(count_lines(str(circular_records[0]["text"]), 25))
+        _circular_number, _circular_markdown, circular_records = circular_outputs[0]
+        print("\nCIRCULAR_33_PAGE_1_FIRST_25_LINES")
+        print(count_lines(str(circular_records[0]["text"]), 25))
 
     validation = validate(records)
     print("\nVALIDATION")
     print(f"running_header_hits={validation['running_header_hits']}")
     print(f"marker_hits={validation['marker_hits']}")
+    print(f"control_character_hits={validation['control_character_hits']}")
 
     counts = recompute_heading_counts(records)
     print("heading_counts=" + ", ".join(f"L{law}:{counts.get(law, 0)}" for law in range(1, 18)))
@@ -87,14 +94,16 @@ def main() -> None:
     print(f"words_after_circulars={cleaned_circular_words}")
 
     print("\nBLANK_GRAPHIC_SIDES")
-    print("side\tword_count\tfirst_60_characters")
+    if not args.summary_only:
+        print("side\tword_count\tfirst_60_characters")
     blank_graphic_count = 0
     notes_in_list = []
     for record in records:
         if record["status"] in ("blank", "graphic"):
             blank_graphic_count += 1
-            preview = str(record["text"]).replace("\n", " ")[:60]
-            print(f"{record['side']}\t{record['word_count']}\t{preview}")
+            if not args.summary_only:
+                preview = str(record["text"]).replace("\n", " ")[:60]
+                print(f"{record['side']}\t{record['word_count']}\t{preview}")
             if 17 <= int(record["side"]) <= 44:
                 notes_in_list.append(record["side"])
     print(f"blank_graphic_count={blank_graphic_count}")

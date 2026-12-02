@@ -1,0 +1,22 @@
+circular_33:
+  item_1:
+    - law: "12"
+      section: "4"
+  item_2:
+    - law: "3"
+      section: "1"
+    - law: "7"
+      section: "5"
+    - law: "12"
+      section: "4"
+circular_34:
+  clarification_1:
+    - protocol: "time_limited_substitution_protocol"
+    - law: "3"
+      section: "3"
+  clarification_2:
+    - protocol: "off_field_treatment_assessment_protocol"
+    - law: "5"
+      section: "3"
+  clarification_3:
+    - protocol: "var"

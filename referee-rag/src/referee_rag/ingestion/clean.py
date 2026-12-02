@@ -17,6 +17,12 @@ HEADER_TITLE_RE = re.compile(
     re.I,
 )
 NUMBERED_HEADING_RE = re.compile(r"^#{0,2}\s*(\d+)\.\s+(.{3,100})$", re.M)
+CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+CONTROL_BULLET_RE = re.compile(r"^([ \t]*)\x07+[ \t]*(.*)$")
+IFAB_TRIAL_HEADING_RE = re.compile(
+    r"^#{1,6}\s+.*\bIFAB\b.*\bTRIALS?\b",
+    re.I,
+)
 
 EXPECTED_HEADING_COUNTS = {
     1: 14,
@@ -146,8 +152,24 @@ def normalize_whitespace(lines: Iterable[str]) -> str:
     return "\n".join(cleaned).strip()
 
 
+def sanitize_control_characters(text: str) -> str:
+    lines: list[str] = []
+    for line in text.splitlines():
+        bullet = CONTROL_BULLET_RE.match(line)
+        if bullet:
+            prefix, content = bullet.groups()
+            content = content.strip()
+            if content and not content.startswith(("*", "#")):
+                line = f"{prefix}- {content}"
+            else:
+                line = f"{prefix}{content}"
+        lines.append(CONTROL_CHARACTER_RE.sub("", line))
+    return "\n".join(lines)
+
+
 def clean_common(text: str) -> str:
     text = text.replace("\u00ad", "")
+    text = sanitize_control_characters(text)
     text = re.sub(r"(?<=\w)-\s*\n\s*(?=\w)", "", text)
 
     cleaned_lines: list[str] = []
@@ -162,7 +184,10 @@ def clean_common(text: str) -> str:
             continue
         if re.match(r"^\d{1,3}$", line):
             continue
-        if re.search(r"(?:1FAB|JFAB|IFAB)", line, re.I):
+        if (
+            re.search(r"(?:1FAB|JFAB|IFAB)", line, re.I)
+            and not IFAB_TRIAL_HEADING_RE.match(line)
+        ):
             continue
         if re.match(r"^Laws of the Game\s*2026/27$", line, re.I):
             continue
@@ -355,6 +380,17 @@ def recompute_heading_counts(records: Iterable[dict[str, object]]) -> dict[int, 
 
 
 def validate(records: list[dict[str, object]]) -> dict[str, object]:
+    control_counts = Counter(
+        ord(character)
+        for record in records
+        for character in CONTROL_CHARACTER_RE.findall(str(record.get("text", "")))
+    )
+    if control_counts:
+        rendered = ", ".join(
+            f"U+{code:04X}:{count}" for code, count in sorted(control_counts.items())
+        )
+        raise ValueError(f"Cleaned records contain control characters: {rendered}")
+
     differences = {
         law: recompute_heading_counts(records).get(law, 0)
         for law in EXPECTED_HEADING_COUNTS
@@ -365,5 +401,6 @@ def validate(records: list[dict[str, object]]) -> dict[str, object]:
     return {
         "running_header_hits": running_header_hits,
         "marker_hits": marker_hits,
+        "control_character_hits": sum(control_counts.values()),
         "heading_differences": differences,
     }

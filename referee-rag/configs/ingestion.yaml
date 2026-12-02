@@ -1,0 +1,17 @@
+max_tokens: 700
+hard_max_tokens: 1000
+min_tokens: 40
+chunking_strategy: custom
+chunking_version: v1
+token_counter: words_times_1_3
+embedding_model: BAAI/bge-small-en-v1.5
+embedding_cache_path: data/fastembed_cache
+qdrant_local_path: data/qdrant_local
+qdrant_collection: football_laws_custom
+index_by_default:
+  - law
+  - protocol
+  - trial
+  - amendment
+  - clarification
+  - var_protocol

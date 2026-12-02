@@ -1,4 +1,11 @@
-from referee_rag.ingestion.clean import clean_common, clean_circular, has_table_like_rules
+import pytest
+
+from referee_rag.ingestion.clean import (
+    clean_common,
+    clean_circular,
+    has_table_like_rules,
+    validate,
+)
 
 
 def test_fake_header_removed():
@@ -29,3 +36,14 @@ def test_fake_circular_footer_removed():
     assert "Keep this sentence." in cleaned
     assert "JFAB" not in cleaned
     assert "www.fake.example" not in cleaned
+
+
+def test_fake_control_bullet_becomes_markdown_bullet_and_other_controls_are_removed():
+    cleaned = clean_common("\x07Fake rule text\nOther\x01fake text")
+
+    assert cleaned == "- Fake rule text\nOtherfake text"
+
+
+def test_cleaned_record_validation_rejects_remaining_control_characters():
+    with pytest.raises(ValueError, match="control characters"):
+        validate([{"side": 1, "text": "Fake\x07 text", "law": None}])
