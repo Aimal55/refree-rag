@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import sys
@@ -170,6 +171,13 @@ def print_inspection(chunks: list[dict[str, Any]]) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Chunk Laws 1-17.")
+    parser.add_argument(
+        "--summary-only",
+        action="store_true",
+        help="Skip document-text excerpts while printing chunk validation results.",
+    )
+    args = parser.parse_args()
     if not CLEAN_PATH.exists():
         raise FileNotFoundError(f"Cleaned input is missing: {CLEAN_PATH}")
     records = read_jsonl(CLEAN_PATH)
@@ -185,7 +193,10 @@ def main() -> int:
         print("unresolved_golden_citations=" + (str(unresolved) if unresolved else "none"))
     else:
         print("unresolved_golden_citations=NOT CHECKED")
-    print_inspection(chunks)
+    if args.summary_only:
+        print(f"chunks_total={len(chunks)}")
+    else:
+        print_inspection(chunks)
 
     if errors:
         print("\nVALIDATION_ERRORS")

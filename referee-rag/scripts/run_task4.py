@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import re
@@ -242,6 +243,13 @@ def print_required_inspection(chunks: list[dict[str, Any]]) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Chunk and enrich all non-Law book parts.")
+    parser.add_argument(
+        "--summary-only",
+        action="store_true",
+        help="Skip document-text excerpts while printing chunk validation results.",
+    )
+    args = parser.parse_args()
     for path in (LAWS_PATH, CLEAN / "laws_book.jsonl", CLEAN / "circular_33.jsonl", CLEAN / "circular_34.jsonl"):
         if not path.exists():
             raise FileNotFoundError(f"Required Task 4 input is missing: {path}")
@@ -275,7 +283,10 @@ def main() -> int:
     print(f"chunks_written={ALL_PATH} count={len(enriched)}")
 
     errors = validate(enriched, settings)
-    print_required_inspection(enriched)
+    if args.summary_only:
+        print(f"chunks_total={len(enriched)}")
+    else:
+        print_required_inspection(enriched)
 
     if GOLDEN_PATH.exists():
         golden = read_jsonl(GOLDEN_PATH)

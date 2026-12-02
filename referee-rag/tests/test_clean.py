@@ -31,11 +31,29 @@ def test_fake_table_like_rules_detected():
 
 
 def test_fake_circular_footer_removed():
-    text = "Keep this sentence.\nJFAB\nZurich, 1 January 2026 address JFAB\nwww.fake.example"
+    text = (
+        "Keep this sentence.\nJFAB\nZurich, 1 January 2026 SEC/2026/999"
+        "\nCircular no. 999\nwww.theifab.com"
+    )
     cleaned = clean_circular(text)
     assert "Keep this sentence." in cleaned
     assert "JFAB" not in cleaned
-    assert "www.fake.example" not in cleaned
+    assert "SEC/2026/999" not in cleaned
+    assert "www.theifab.com" not in cleaned
+
+
+def test_fake_logo_line_is_removed():
+    assert clean_common("**IFAB**") == ""
+
+
+def test_fake_letterhead_line_is_removed():
+    assert clean_common("Circular no. 999") == ""
+
+
+def test_fake_long_ifab_sentence_is_kept():
+    text = "IFAB requires referees to apply fake rules consistently in matches"
+    assert len(text.split()) == 10
+    assert clean_common(text) == text
 
 
 def test_fake_control_bullet_becomes_markdown_bullet_and_other_controls_are_removed():

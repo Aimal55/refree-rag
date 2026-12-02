@@ -23,6 +23,36 @@ IFAB_TRIAL_HEADING_RE = re.compile(
     r"^#{1,6}\s+.*\bIFAB\b.*\bTRIALS?\b",
     re.I,
 )
+IFAB_TOKEN_RE = re.compile(r"\b(?:IFAB|JFAB|1FAB)\b", re.I)
+LOGO_ONLY_RE = re.compile(
+    r"^(?:\d{1,3}\s+)?(?:IFAB|JFAB|1FAB|THE IFAB|"
+    r"THE INTERNATIONAL FOOTBALL ASSOCIATION BOARD|"
+    r"(?:IFAB|JFAB|1FAB) THE INTERNATIONAL FOOTBALL ASSOCIATION BOARD)"
+    r"(?:\s+\d{1,3})?$",
+    re.I,
+)
+WEBSITE_LINE_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?theifab\.com/?$",
+    re.I,
+)
+ADDRESS_LINE_RE = re.compile(
+    r"^(?:THE INTERNATIONAL FOOTBALL ASSOCIATION BOARD\s+)?"
+    r"M[UÜ�]NSTERGASSE\s+9(?:\s*[,;]\s*|\s+).*$",
+    re.I,
+)
+CIRCULAR_NUMBER_RE = re.compile(r"^CIRCULAR(?:\s+NO\.?)?\s+\d{1,3}\.?$", re.I)
+ZURICH_REFERENCE_RE = re.compile(r"^ZURICH,\s*.+\bSEC\s*/\s*[A-Z0-9/-]+\s*$", re.I)
+PAGE_COUNTER_RE = re.compile(r"^\d{1,3}\s*/\s*\d{1,3}$")
+VERB_LIKE_WORDS = {
+    "apply", "applies", "applied", "allow", "allows", "allowed", "be", "been",
+    "being", "can", "could", "decide", "decides", "determine", "determines",
+    "do", "does", "did", "give", "gives", "has", "have", "had", "is", "are",
+    "was", "were", "may", "might", "must", "need", "needs", "permit",
+    "permits", "permitted", "provide", "provides", "provided", "require",
+    "requires", "required", "shall", "should", "state", "states", "will",
+    "would",
+}
+SENTENCE_PUNCTUATION_RE = re.compile(r"[.!?,;:]")
 
 EXPECTED_HEADING_COUNTS = {
     1: 14,
@@ -47,6 +77,57 @@ EXPECTED_HEADING_COUNTS = {
 
 def word_count(text: str) -> int:
     return len(re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ]+(?:[-’'][A-Za-zÀ-ÖØ-öø-ÿ]+)*", text))
+
+
+def _strip_markdown_and_edge_punctuation(line: str) -> str:
+    value = re.sub(r"^\s{0,3}#{1,6}\s*", "", line.strip())
+    value = re.sub(r"^\s*(?:[-*+>]\s*)+", "", value)
+    value = re.sub(r"[*_`~]", "", value)
+    value = re.sub(r"^[^\w]+|[^\w]+$", "", value, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def classify_logo_footer_line(line: str) -> str | None:
+    """Return the narrow logo/footer rule that permits this line to be removed."""
+    normalized = _strip_markdown_and_edge_punctuation(line)
+    if LOGO_ONLY_RE.fullmatch(normalized):
+        return "a"
+    if (
+        WEBSITE_LINE_RE.fullmatch(normalized)
+        or ADDRESS_LINE_RE.fullmatch(normalized)
+        or CIRCULAR_NUMBER_RE.fullmatch(normalized)
+        or ZURICH_REFERENCE_RE.fullmatch(normalized)
+        or PAGE_COUNTER_RE.fullmatch(normalized)
+    ):
+        return "b"
+    if (
+        IFAB_TOKEN_RE.search(normalized)
+        and word_count(normalized) <= 4
+        and not SENTENCE_PUNCTUATION_RE.search(normalized)
+        and not (
+            set(re.findall(r"[A-Za-z]+", normalized.casefold()))
+            & VERB_LIKE_WORDS
+        )
+        and not IFAB_TRIAL_HEADING_RE.match(line.strip())
+    ):
+        return "c"
+    return None
+
+
+def _known_cleaning_reason(line: str) -> str | None:
+    if re.search(r"<!--.*?-->", line):
+        return "markers"
+    if RUNNING_HEADER_RE.match(line):
+        return "headers"
+    if re.match(r"^\d{1,3}$", line):
+        return "page_numbers"
+    if classify_logo_footer_line(line):
+        return "logo_lines"
+    if re.match(r"^Laws of the Game\s*2026/27$", line, re.I):
+        return "headers"
+    if PAGE_COUNTER_RE.fullmatch(line):
+        return "page_numbers"
+    return None
 
 
 def is_full_sentence(text: str) -> bool:
@@ -167,57 +248,44 @@ def sanitize_control_characters(text: str) -> str:
     return "\n".join(lines)
 
 
-def clean_common(text: str) -> str:
+def clean_common_with_audit(text: str) -> tuple[str, Counter[str]]:
     text = text.replace("\u00ad", "")
     text = sanitize_control_characters(text)
     text = re.sub(r"(?<=\w)-\s*\n\s*(?=\w)", "", text)
 
     cleaned_lines: list[str] = []
+    removed_words: Counter[str] = Counter()
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
             cleaned_lines.append("")
             continue
-        if re.search(r"<!--.*?-->", line):
-            continue
-        if RUNNING_HEADER_RE.match(line):
-            continue
-        if re.match(r"^\d{1,3}$", line):
-            continue
-        if (
-            re.search(r"(?:1FAB|JFAB|IFAB)", line, re.I)
-            and not IFAB_TRIAL_HEADING_RE.match(line)
-        ):
-            continue
-        if re.match(r"^Laws of the Game\s*2026/27$", line, re.I):
-            continue
-        if re.match(r"^\d{1,3}\s*/\s*\d{1,3}$", line):
+        reason = _known_cleaning_reason(line)
+        if reason:
+            removed_words[reason] += word_count(line)
             continue
         cleaned_lines.append(line)
 
-    return normalize_whitespace(cleaned_lines)
+    return normalize_whitespace(cleaned_lines), removed_words
+
+
+def clean_common(text: str) -> str:
+    return clean_common_with_audit(text)[0]
+
+
+def clean_circular_with_audit(text: str) -> tuple[str, Counter[str]]:
+    text, removed_words = clean_common_with_audit(text)
+    lines = []
+    for line in text.splitlines():
+        if re.match(r"^To all national football associations and confederations\s*$", line, re.I):
+            removed_words["headers"] += word_count(line)
+            continue
+        lines.append(line)
+    return normalize_whitespace(lines), removed_words
 
 
 def clean_circular(text: str) -> str:
-    text = clean_common(text)
-    blocked = (
-        r"^Circular no\.\s*\d+\s*$",
-        r"^Zurich,.*$",
-        r"^.*www\.theifab\.com.*$",
-        r"^JFAB\s*$",
-        r"^1FAB.*$",
-        r"^To all national football associations and confederations\s*$",
-    )
-    lines = []
-    for line in text.splitlines():
-        if "JFAB" in line.upper():
-            continue
-        if re.match(r"^https?://|^www\.", line, re.I):
-            continue
-        if any(re.match(pattern, line, re.I) for pattern in blocked):
-            continue
-        lines.append(line)
-    return normalize_whitespace(lines)
+    return clean_circular_with_audit(text)[0]
 
 
 def part_and_status(side: int) -> tuple[str, str]:
