@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import re
+
+from langchain_google_genai.chat_models import GoogleRateLimitError
 
 from referee_rag.config import load_config
-from referee_rag.generation.runtime import RateLimiter
+from referee_rag.generation.runtime import DailyQuotaExhaustedError, RateLimiter
 from referee_rag.schemas import PipelineConfig
 
 from .compare_runs import RESULTS_DIR
@@ -60,17 +64,36 @@ RUNS = (
         },
     ),
 )
-RUN_NAMES = tuple(f"techniques_dev_35lite_{label}_v1" for label, _ in RUNS)
 
 
-def build_matrix_configs(base: PipelineConfig) -> list[tuple[str, PipelineConfig]]:
+def matrix_run_names(suffix: str) -> tuple[str, ...]:
+    """Build safe, non-overwriting result names for one matrix version."""
+
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", suffix):
+        raise ValueError("The run suffix may contain only letters, numbers, '_' or '-'.")
+    return tuple(
+        f"techniques_dev_35lite_{label}_{suffix}" for label, _ in RUNS
+    )
+
+
+RUN_NAMES = matrix_run_names("v1")
+
+
+def build_matrix_configs(
+    base: PipelineConfig,
+    *,
+    temperature: float = 1.0,
+) -> list[tuple[str, PipelineConfig]]:
     """Return one controlled baseline and cumulative technique configurations."""
 
+    if not 0.0 <= temperature <= 2.0:
+        raise ValueError("Temperature must be between 0 and 2.")
     common = base.model_copy(
         update={
             "generator_model": MODEL_ID,
             "judge_model": MODEL_ID,
             "prompt_version": "gen_v2",
+            "temperature": temperature,
             **{flag: False for flag in TECHNIQUE_FLAGS},
         }
     )
@@ -98,14 +121,17 @@ def _ruling_correct_rate(metrics: dict) -> float:
     ) / metrics["answerable_count"]
 
 
-def _print_improvements(metrics_by_run: dict[str, dict]) -> None:
-    baseline = metrics_by_run[RUN_NAMES[0]]
+def _print_improvements(
+    metrics_by_run: dict[str, dict],
+    run_names: tuple[str, ...],
+) -> None:
+    baseline = metrics_by_run[run_names[0]]
     previous = baseline
     print(
         "TECHNIQUE_DELTAS stage hit@5 delta_prev mrr delta_prev "
         "ruling_correct delta_prev citation_hit delta_prev"
     )
-    for (label, _), run_name in zip(RUNS, RUN_NAMES, strict=True):
+    for (label, _), run_name in zip(RUNS, run_names, strict=True):
         metrics = metrics_by_run[run_name]
         if label == "baseline_gen_v2":
             print(
@@ -124,7 +150,7 @@ def _print_improvements(metrics_by_run: dict[str, dict]) -> None:
             f"{metrics['citation_hit'] - previous['citation_hit']:+.4f}"
         )
         previous = metrics
-    combined = metrics_by_run[RUN_NAMES[-1]]
+    combined = metrics_by_run[run_names[-1]]
     print(
         "COMBINED_VS_BASELINE "
         f"hit@5={combined['retrieval_hit_at_5'] - baseline['retrieval_hit_at_5']:+.4f} "
@@ -134,10 +160,30 @@ def _print_improvements(metrics_by_run: dict[str, dict]) -> None:
     )
 
 
-def main() -> int:
-    base = load_config("baseline")
-    configs = build_matrix_configs(base)
-    if len(configs) != len(RUN_NAMES):
+def _is_daily_quota_failure(error: Exception) -> bool:
+    if isinstance(error, DailyQuotaExhaustedError):
+        return True
+    if isinstance(error, GoogleRateLimitError):
+        message = str(error).casefold()
+        return any(
+            marker in message
+            for marker in ("daily quota", "per day", "per_day", "requestsperday")
+        )
+    return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suffix", default="v1")
+    parser.add_argument("--temperature", type=float, default=1.0)
+    args = parser.parse_args(argv)
+    try:
+        run_names = matrix_run_names(args.suffix)
+        configs = build_matrix_configs(load_config("baseline"), temperature=args.temperature)
+    except ValueError as error:
+        parser.error(str(error))
+
+    if len(configs) != len(run_names):
         raise RuntimeError("The technique matrix and run names are inconsistent.")
     try:
         check_configured_models(configs[0][1], root=ROOT)
@@ -146,24 +192,31 @@ def main() -> int:
         return 2
 
     shared_rate_limiters: dict[tuple[str, int], RateLimiter] = {}
-    for (label, config), run_name in zip(configs, RUN_NAMES, strict=True):
+    for (label, config), run_name in zip(configs, run_names, strict=True):
         print(
             f"TECHNIQUE_RUN stage={label} name={run_name} split=dev "
-            f"generator={config.generator_model} judge={config.judge_model}"
+            f"generator={config.generator_model} judge={config.judge_model} "
+            f"temperature={config.temperature}"
         )
-        result = run_evaluation(
-            config=config,
-            name=run_name,
-            split="dev",
-            rate_limiters=shared_rate_limiters,
-            models_checked=True,
-        )
+        try:
+            result = run_evaluation(
+                config=config,
+                name=run_name,
+                split="dev",
+                rate_limiters=shared_rate_limiters,
+                models_checked=True,
+            )
+        except (DailyQuotaExhaustedError, GoogleRateLimitError) as error:
+            if not _is_daily_quota_failure(error):
+                raise
+            print(f"MATRIX_STOPPED stage={label} status=daily_quota")
+            return 3
         if result != 0:
             print(f"MATRIX_STOPPED stage={label} status={result}")
             return result
 
-    metrics_by_run = {run_name: _read_overall(run_name) for run_name in RUN_NAMES}
-    _print_improvements(metrics_by_run)
+    metrics_by_run = {run_name: _read_overall(run_name) for run_name in run_names}
+    _print_improvements(metrics_by_run, run_names)
     return 0
 
 

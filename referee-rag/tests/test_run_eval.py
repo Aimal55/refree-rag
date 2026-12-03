@@ -197,11 +197,12 @@ def test_eval_generator_and_judge_share_the_same_model_rate_limiter(
 
 
 def test_technique_matrix_changes_one_cumulative_flag_at_a_time() -> None:
-    configs = build_matrix_configs(load_config("baseline"))
+    configs = build_matrix_configs(load_config("baseline"), temperature=0.0)
     assert [label for label, _ in configs] == [label for label, _ in RUNS]
     assert all(
         config.generator_model == config.judge_model == "gemini-3.5-flash-lite"
         and config.prompt_version == "gen_v2"
+        and config.temperature == 0.0
         for _, config in configs
     )
     previous = {flag: False for flag in TECHNIQUE_FLAGS}
@@ -217,3 +218,26 @@ def test_technique_matrix_changes_one_cumulative_flag_at_a_time() -> None:
             assert len(changed) == 1
             assert current[changed[0]]
         previous = current
+
+
+def test_technique_matrix_v2_names_are_distinct() -> None:
+    from eval.technique_matrix import matrix_run_names
+
+    assert matrix_run_names("v2") == tuple(
+        f"techniques_dev_35lite_{label}_v2" for label, _ in RUNS
+    )
+
+
+def test_technique_matrix_stops_on_daily_quota(monkeypatch, capsys) -> None:
+    from eval import technique_matrix
+    from referee_rag.generation.runtime import DailyQuotaExhaustedError
+
+    monkeypatch.setattr(technique_matrix, "check_configured_models", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        technique_matrix,
+        "run_evaluation",
+        lambda **_kwargs: (_ for _ in ()).throw(DailyQuotaExhaustedError("quota")),
+    )
+
+    assert technique_matrix.main(["--suffix", "test", "--temperature", "0"]) == 3
+    assert "MATRIX_STOPPED stage=baseline_gen_v2 status=daily_quota" in capsys.readouterr().out
