@@ -27,9 +27,18 @@ class JudgeModel(BaseModel):
 
 
 def format_context(chunks: list[Chunk]) -> str:
-    """Format retrieved chunks without adding source-precedence rules."""
+    """Render source metadata and explicit amendment links before each chunk."""
 
-    return "\n\n".join(
-        f"[{chunk.id}] {chunk.source}, {chunk.clause}, {chunk.status}\n{chunk.text}"
-        for chunk in chunks
-    )
+    formatted: list[str] = []
+    for chunk in chunks:
+        lines = [f"[{chunk.id}] {chunk.source}, {chunk.clause}, {chunk.status}"]
+        if chunk.supersedes:
+            lines.append(f"amends: {', '.join(chunk.supersedes)}")
+        amended_by = [
+            other.id for other in chunks if chunk.id in other.supersedes
+        ]
+        if amended_by:
+            lines.append(f"amended_by: {', '.join(dict.fromkeys(amended_by))}")
+        lines.append(chunk.text)
+        formatted.append("\n".join(lines))
+    return "\n\n".join(formatted)

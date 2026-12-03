@@ -11,6 +11,13 @@ from qdrant_client import QdrantClient
 from qdrant_client.http.models import Distance, PointStruct, VectorParams
 
 from ..schemas import Chunk
+from .filters import (
+    MetadataValue,
+    apply_metadata_filters,
+    chunk_from_payload,
+    fetch_linked_candidates,
+    inject_supersedes_chunks,
+)
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -100,12 +107,14 @@ def search(
     model: TextEmbedding,
     query: str,
     limit: int,
+    filters: dict[str, MetadataValue] | None = None,
 ) -> list[dict[str, Any]]:
     points = client.query_points(
         collection_name=collection,
         query=query_vector(model, query),
         limit=limit,
         with_payload=True,
+        query_filter=apply_metadata_filters(filters),
     ).points
     results: list[dict[str, Any]] = []
     for point in points:
@@ -125,9 +134,15 @@ def search(
 class LocalDenseRetriever:
     """FastEmbed and persistent local Qdrant adapter used by the baseline."""
 
-    def __init__(self, root: Path, config_path: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        config_path: Path,
+        source_priority: bool = False,
+    ) -> None:
         config = load_config(config_path)
         self.collection = str(config["qdrant_collection"])
+        self.source_priority = source_priority
         self.model = TextEmbedding(
             model_name=str(config["embedding_model"]),
             cache_dir=str(root / str(config["embedding_cache_path"])),
@@ -139,31 +154,52 @@ class LocalDenseRetriever:
                 f"Local Qdrant collection is missing: {self.collection}"
             )
 
-    def retrieve(self, query: str, top_k: int) -> list[Chunk]:
-        """Return the top-k dense results as shared chunk models."""
+    def retrieve(
+        self,
+        query: str,
+        top_k: int,
+        filters: dict[str, MetadataValue] | None = None,
+    ) -> list[Chunk]:
+        """Return dense top-k plus linked context when source priority is enabled."""
 
-        hits = search(self.client, self.collection, self.model, query, top_k)
-        chunks: list[Chunk] = []
-        for hit in hits:
-            payload = hit["payload"]
-            chunks.append(
-                Chunk(
-                    id=str(hit["id"]),
-                    source=str(hit["source"]),
-                    law=str(payload.get("law") or ""),
-                    law_title=str(payload.get("law_title") or ""),
-                    clause=str(hit["clause"]),
-                    section_title=str(payload.get("section_title") or ""),
-                    status=str(payload.get("status") or ""),
-                    text=str(payload.get("text") or ""),
-                    context=str(payload.get("context") or ""),
-                    priority=int(payload.get("priority", 100)),
-                    supersedes=[str(item) for item in payload.get("supersedes", [])],
-                    score=float(hit["score"]),
-                    found_by=["dense"],
-                )
-            )
-        return chunks
+        _, context = self.retrieve_with_context(query, top_k, filters)
+        return context
+
+    def retrieve_top_k(
+        self,
+        query: str,
+        top_k: int,
+        filters: dict[str, MetadataValue] | None = None,
+    ) -> list[Chunk]:
+        """Return the unmodified dense-score top-k."""
+
+        hits = search(
+            self.client,
+            self.collection,
+            self.model,
+            query,
+            top_k,
+            filters,
+        )
+        return [
+            chunk_from_payload(hit["payload"], float(hit["score"]), ["dense"])
+            for hit in hits
+        ]
+
+    def retrieve_with_context(
+        self,
+        query: str,
+        top_k: int,
+        filters: dict[str, MetadataValue] | None = None,
+    ) -> tuple[list[Chunk], list[Chunk]]:
+        """Return dense top-k and final context, including linked chunks if enabled."""
+
+        top_chunks = self.retrieve_top_k(query, top_k, filters)
+        if not self.source_priority:
+            return top_chunks, top_chunks
+        candidates = fetch_linked_candidates(self.client, self.collection, top_chunks)
+        context = inject_supersedes_chunks(top_chunks, candidates)
+        return top_chunks, context
 
     def close(self) -> None:
         """Close the local Qdrant client."""

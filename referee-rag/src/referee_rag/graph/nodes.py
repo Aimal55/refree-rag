@@ -9,7 +9,7 @@ from langchain_core.messages import HumanMessage
 from pydantic import ValidationError
 
 from ..generation.answer import AnswerModel, format_context
-from ..generation.prompts import ANSWER_PROMPT, ANSWER_RETRY_INSTRUCTION
+from ..generation.prompts import ANSWER_RETRY_INSTRUCTION, answer_prompt_for
 from ..schemas import Chunk, TraceStep
 from .state import GraphState
 
@@ -17,7 +17,12 @@ from .state import GraphState
 class Retriever(Protocol):
     """Minimal interface required by the retrieval node."""
 
-    def retrieve(self, question: str, top_k: int) -> list[Chunk]:
+    def retrieve(
+        self,
+        question: str,
+        top_k: int,
+        filters: dict[str, str | int | list[str | int]] | None = None,
+    ) -> list[Chunk]:
         """Return the top-ranked chunks."""
 
 
@@ -50,7 +55,11 @@ def retrieve_node(retriever: Retriever):
 
     def node(state: GraphState) -> GraphState:
         started = time.perf_counter()
-        chunks = retriever.retrieve(state["question"], state["config"].top_k)
+        chunks = retriever.retrieve(
+            state["question"],
+            state["config"].top_k,
+            filters=state.get("metadata_filters"),
+        )
         state["chunks"] = chunks
         _append_trace(
             state,
@@ -99,7 +108,7 @@ def generate_node(llm: StructuredModel):
 
     def node(state: GraphState) -> GraphState:
         started = time.perf_counter()
-        prompt = ANSWER_PROMPT.format(
+        prompt = answer_prompt_for(state["config"].prompt_version).format(
             question=state["question"],
             context=format_context(state.get("chunks", [])),
         )

@@ -11,7 +11,16 @@ from referee_rag.schemas import Chunk
 class FakeRetriever:
     """Return one deterministic chunk without model or database access."""
 
-    def retrieve(self, query: str, top_k: int) -> list[Chunk]:
+    def __init__(self) -> None:
+        self.filters = None
+
+    def retrieve(
+        self,
+        query: str,
+        top_k: int,
+        filters: dict[str, str | int | list[str | int]] | None = None,
+    ) -> list[Chunk]:
+        self.filters = filters
         return [
             Chunk(
                 id="fake-law",
@@ -68,10 +77,11 @@ class FakeLLM:
 def test_pipeline_smoke_uses_fakes_and_reports_invalid_citations() -> None:
     """The graph returns answer details and marks IDs absent from retrieval."""
 
+    retriever = FakeRetriever()
     response = run_pipeline(
         "What is the ruling?",
         load_config("baseline"),
-        FakeRetriever(),
+        retriever,
         FakeLLM(),
     )
     assert response.ruling == "Fake ruling"
@@ -84,3 +94,17 @@ def test_pipeline_smoke_uses_fakes_and_reports_invalid_citations() -> None:
     assert response.retrieved_chunks[0].id == "fake-law"
     assert [step.name for step in response.trace] == ["retrieve", "generate"]
     assert all(step.status == "done" for step in response.trace)
+    assert retriever.filters is None
+
+
+def test_pipeline_passes_only_explicit_enabled_metadata_filters() -> None:
+    retriever = FakeRetriever()
+    config = load_config("baseline").model_copy(update={"metadata_filter": True})
+    run_pipeline(
+        "What is the ruling?",
+        config,
+        retriever,
+        FakeLLM(),
+        metadata_filters={"law": "12"},
+    )
+    assert retriever.filters == {"law": "12"}

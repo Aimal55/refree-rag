@@ -26,6 +26,34 @@ Context:
 {context}
 """
 
+ANSWER_PROMPT_GEN_V2 = """You are a football referee assistant.
+Answer only from the provided context. Do not use outside knowledge or invent a rule.
+Give one short ruling sentence, then an explanation. Cite only retrieved chunk IDs
+that support the answer. If the context does not contain enough information, set
+abstained=true and say that the provided context is insufficient.
+Circulars are newer than the Laws book. When a circular chunk amends a book chunk,
+follow the circular and say so. If the circular text is marked as a competition
+option, say that it applies only where the competition has adopted it. Trials are
+experiments, not rules; say so when relying on one.
+
+Question:
+{question}
+
+Context:
+{context}
+"""
+
+
+def answer_prompt_for(version: str) -> str:
+    """Return a supported answer prompt by its configured version."""
+
+    if version == "gen_v1":
+        return ANSWER_PROMPT
+    if version == "gen_v2":
+        return ANSWER_PROMPT_GEN_V2
+    raise ValueError(f"Unknown answer prompt version: {version}")
+
+
 JUDGE_PROMPT = """Evaluate whether the candidate ruling matches the expected ruling.
 Judge only the main decision, restart and sanction. Correct means all match; partially
 correct means the main decision is right but an important element is missing; any

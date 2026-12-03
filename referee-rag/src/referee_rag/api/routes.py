@@ -17,7 +17,11 @@ EVAL_RESULTS = Path("eval/results")
 def ask(request: AskRequest) -> AnswerResult:
     """Answer one question through the single pipeline entry point."""
 
-    return run_pipeline(request.question, request.config)
+    return run_pipeline(
+        request.question,
+        request.config,
+        metadata_filters=request.metadata_filters,
+    )
 
 
 @router.get("/health")

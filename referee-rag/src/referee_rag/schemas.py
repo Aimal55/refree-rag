@@ -10,6 +10,7 @@ class PipelineConfig(BaseModel):
 
     hybrid: bool = False
     metadata_filter: bool = False
+    source_priority: bool = False
     decomposition: bool = False
     cross_ref: bool = False
     rerank: bool = False
@@ -104,6 +105,7 @@ class AskRequest(BaseModel):
 
     question: str
     config: PipelineConfig | None = None
+    metadata_filters: dict[str, str | int | list[str | int]] | None = None
 
 
 class AskResponse(BaseModel):

@@ -610,7 +610,7 @@ def run_evaluation(
 
     generator = _make_generator(config, ROOT)
     judge = _make_judge(config, ROOT)
-    retriever = _default_retriever()
+    retriever = _default_retriever(config)
     processed_count = 0
     cached_call_count = 0
     try:

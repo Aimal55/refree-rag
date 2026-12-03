@@ -10,6 +10,7 @@ class GraphState(TypedDict, total=False):
 
     question: str
     config: PipelineConfig
+    metadata_filters: dict[str, str | int | list[str | int]] | None
     chunks: list[Chunk]
     ruling: str
     explanation: str

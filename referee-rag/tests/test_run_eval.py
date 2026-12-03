@@ -13,7 +13,12 @@ from referee_rag.schemas import Chunk, GoldenItem
 
 
 class FakeRetriever:
-    def retrieve(self, question: str, top_k: int) -> list[Chunk]:
+    def retrieve(
+        self,
+        question: str,
+        top_k: int,
+        filters: dict[str, str | int | list[str | int]] | None = None,
+    ) -> list[Chunk]:
         return [
             Chunk(
                 id="fake-1",

@@ -22,6 +22,7 @@ llm_cache_path: data/llm_cache
 rate_limit_retries: 3
 hybrid: false
 metadata_filter: false
+source_priority: false
 decomposition: false
 cross_ref: false
 rerank: false

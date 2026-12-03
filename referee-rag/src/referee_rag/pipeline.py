@@ -9,12 +9,13 @@ from .schemas import AnswerResult, PipelineConfig, RetrievedChunk
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _default_retriever():
+def _default_retriever(config: PipelineConfig):
     from .retrieval.local_dense import LocalDenseRetriever
 
     return LocalDenseRetriever(
         ROOT,
         ROOT / "configs" / "ingestion.yaml",
+        source_priority=config.source_priority,
     )
 
 
@@ -53,16 +54,24 @@ def run_pipeline(
     config: PipelineConfig | None = None,
     retriever: object | None = None,
     llm: object | None = None,
+    metadata_filters: dict[str, str | int | list[str | int]] | None = None,
 ) -> AnswerResult:
     """Run dense retrieval followed by structured answer generation."""
 
     pipeline_config = config if config is not None else load_config("baseline")
-    selected_retriever = retriever if retriever is not None else _default_retriever()
+    if metadata_filters and not pipeline_config.metadata_filter:
+        raise ValueError(
+            "metadata_filters were supplied, but metadata_filter is disabled in the config."
+        )
+    selected_retriever = (
+        retriever if retriever is not None else _default_retriever(pipeline_config)
+    )
     selected_llm = llm if llm is not None else _default_generator(pipeline_config)
     final = build_graph(selected_retriever, selected_llm).invoke(
         {
             "question": question,
             "config": pipeline_config,
+            "metadata_filters": metadata_filters,
             "chunks": [],
             "trace": [],
             "input_tokens": 0,
