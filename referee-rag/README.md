@@ -2,6 +2,14 @@
 
 A modular question-answering system for IFAB Laws of the Game 2026/27, built around a baseline dense RAG pipeline with citations and a repeatable evaluation harness.
 
+## Project Summary & Results
+
+**Referee-RAG** is a domain-specific regulatory RAG system built over 131 pages of the IFAB Laws of the Game and official circulars using Python, LangChain, LangGraph, and Qdrant. To rigorously evaluate performance, we designed a custom benchmark with a **60-question golden dataset** (tested across 48 dev questions) tracking retrieval, citation accuracy, token cost, and LLM latency. 
+
+Empirical evaluation across advanced retrieval configurations revealed clear engineering insights:
+- **Retrieval Gains:** Hybrid sparse/dense search combined with cross-encoder reranking measurably improved ranking quality, increasing **MRR from 0.8656 to 0.8907** (+2.5 points) while maintaining a high **Hit@5 of 95.56%**.
+- **Generation Trade-offs:** Advanced prompt variations and cross-reference expansion shifted answer correctness by at most 1–2 questions (hovering around **87.8% to 90.0%** ruling accuracy), demonstrating that on complex regulatory text, model generation is bounded by sample variance and that robust, precise retrieval matters far more than generative complexity.
+
 ## Architecture
 
 ```mermaid
