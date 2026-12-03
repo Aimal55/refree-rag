@@ -28,13 +28,6 @@ def load_config(name: str = "baseline") -> PipelineConfig:
             )
     if int(data.get("max_concurrency", 0)) != 1:
         raise ValueError("The baseline only supports max_concurrency: 1.")
-    if any(data.get(flag, False) for flag in (
-        "hybrid", "decomposition", "cross_ref", "rerank", "verify"
-    )):
-        raise ValueError(
-            "Hybrid search, decomposition, cross-reference expansion, reranking, "
-            "and verification are not enabled in this config."
-        )
     requests_per_minute = data.get("requests_per_minute")
     if not isinstance(requests_per_minute, dict) or any(
         int(requests_per_minute.get(role, 0)) < 1 for role in ("generator", "judge")

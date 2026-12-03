@@ -99,6 +99,7 @@ def chunk_from_payload(
         context=str(payload.get("context") or ""),
         priority=int(payload.get("priority", 100)),
         supersedes=[str(item) for item in payload.get("supersedes", [])],
+        token_count=int(payload.get("token_count", 0) or 0),
         score=score,
         found_by=list(found_by or []),
     )

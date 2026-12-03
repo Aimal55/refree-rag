@@ -15,6 +15,7 @@ class PipelineConfig(BaseModel):
     cross_ref: bool = False
     rerank: bool = False
     verify: bool = False
+    verifier_model: str | None = None
     top_k: int = 5
     generator_model: str
     judge_model: str
@@ -45,6 +46,8 @@ class Chunk(BaseModel):
     context: str = ""
     priority: int = 100
     supersedes: list[str] = Field(default_factory=list)
+    references: list[str] = Field(default_factory=list)
+    token_count: int = 0
     score: float = 0.0
     found_by: list[str] = Field(default_factory=list)
     cited: bool = False
@@ -64,7 +67,7 @@ class TraceStep(BaseModel):
     """Timing and status for one LangGraph node."""
 
     name: str
-    status: Literal["done", "error"]
+    status: Literal["done", "error", "skipped"]
     duration_ms: float
     detail: str = ""
 
@@ -98,6 +101,11 @@ class AnswerResult(BaseModel):
     cost_usd: float
     parse_error: str | None = None
     cache_hits: int = 0
+    api_calls: int = 0
+    verified: bool | None = None
+    verification_reason: str | None = None
+    retried: bool = False
+    final_context_ids: list[str] = Field(default_factory=list)
 
 
 class AskRequest(BaseModel):
@@ -116,6 +124,9 @@ class AskResponse(BaseModel):
     abstained: bool
     confidence: Literal["high", "medium", "low"]
     verified: bool
+    verification_reason: str | None = None
+    retried: bool = False
+    final_context_ids: list[str] = Field(default_factory=list)
     freshness_note: str | None = None
     citations: list[Citation]
     retrieved_chunks: list[Chunk]

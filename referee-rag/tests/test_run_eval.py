@@ -1,14 +1,25 @@
 """Offline tests for evaluation selection and per-question accounting."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage
 
-from eval.run_eval import _build_result, _load_existing_rows, _select_stratified
+import eval.run_eval as eval_run
+from eval.run_eval import (
+    _build_result,
+    _load_existing_rows,
+    _make_generator,
+    _make_judge,
+    _read_golden_items,
+    _select_stratified,
+)
+from eval.technique_matrix import RUNS, TECHNIQUE_FLAGS, build_matrix_configs
 from referee_rag.config import load_config
 from referee_rag.generation.answer import AnswerModel, JudgeModel
+from referee_rag.generation.runtime import RateLimiter
 from referee_rag.schemas import Chunk, GoldenItem
 
 
@@ -64,6 +75,7 @@ class FakeInvoker:
             "parsing_error": None,
             "_llm_latency_ms": llm_latency_ms,
             "_wait_ms": wait_ms,
+            "_api_calls": 1,
         }
 
 
@@ -140,3 +152,68 @@ def test_result_accounts_for_generator_and_judge_tokens() -> None:
     assert row["latency_ms"] == 27.0
     assert row["cost_usd"] == 0.0
     assert row["would_cost_usd"] > 0
+    assert row["api_calls"] == 2
+
+
+def test_dev_selection_does_not_validate_test_split_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    golden_path = tmp_path / "golden.jsonl"
+    dev_row = _item("e01", "easy").model_dump(mode="json")
+    test_row = {"id": "test-only-malformed", "split": "test"}
+    golden_path.write_text(
+        "\n".join(json.dumps(row) for row in (dev_row, test_row)) + "\n",
+        encoding="utf-8",
+    )
+    chunks_path = tmp_path / "chunks.jsonl"
+    chunks_path.write_text("", encoding="utf-8")
+    monkeypatch.setattr(eval_run, "GOLDEN_PATH", golden_path)
+    monkeypatch.setattr(eval_run, "CHUNKS_PATH", chunks_path)
+
+    assert [item.id for item in _read_golden_items(split="dev")] == ["e01"]
+
+
+def test_eval_generator_and_judge_share_the_same_model_rate_limiter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from referee_rag.generation import llm as llm_module
+
+    monkeypatch.setattr(llm_module, "make_llm", lambda *_args, **_kwargs: FakeLLM())
+    config = load_config("baseline").model_copy(
+        update={
+            "generator_model": "gemini-3.5-flash-lite",
+            "judge_model": "gemini-3.5-flash-lite",
+        }
+    )
+    limiter = RateLimiter(5)
+
+    generator = _make_generator(config, tmp_path, rate_limiter=limiter)
+    judge = _make_judge(config, tmp_path, rate_limiter=limiter)
+
+    assert generator._limiter is limiter
+    assert judge._limiter is limiter
+
+
+def test_technique_matrix_changes_one_cumulative_flag_at_a_time() -> None:
+    configs = build_matrix_configs(load_config("baseline"))
+    assert [label for label, _ in configs] == [label for label, _ in RUNS]
+    assert all(
+        config.generator_model == config.judge_model == "gemini-3.5-flash-lite"
+        and config.prompt_version == "gen_v2"
+        for _, config in configs
+    )
+    previous = {flag: False for flag in TECHNIQUE_FLAGS}
+    for label, config in configs:
+        current = {flag: getattr(config, flag) for flag in TECHNIQUE_FLAGS}
+        changed = [flag for flag in TECHNIQUE_FLAGS if current[flag] != previous[flag]]
+        if label == "baseline_gen_v2":
+            assert not changed
+        elif label == "combined":
+            assert changed == ["verify"]
+            assert all(current.values())
+        else:
+            assert len(changed) == 1
+            assert current[changed[0]]
+        previous = current

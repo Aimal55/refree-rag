@@ -5,6 +5,60 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 
+from langchain_core.messages import HumanMessage
+
+from referee_rag.generation.answer import FaithfulnessModel
+from referee_rag.generation.prompts import FAITHFULNESS_PROMPT
+from referee_rag.schemas import Chunk
+
+
+def faithfulness(
+    judge: object,
+    ruling: str,
+    explanation: str,
+    cited_chunks: list[Chunk],
+) -> dict:
+    """Judge one answer against only the text of the chunks it cited."""
+
+    cited_context = "\n\n".join(f"[{chunk.id}]\n{chunk.text}" for chunk in cited_chunks)
+    prompt = FAITHFULNESS_PROMPT.format(
+        ruling=ruling,
+        explanation=explanation,
+        context=cited_context,
+    )
+    result = judge.with_structured_output(
+        FaithfulnessModel,
+        method="json_schema",
+        include_raw=True,
+    ).invoke([HumanMessage(content=prompt)])
+    raw = result.get("raw") if isinstance(result, dict) else None
+    usage = getattr(raw, "usage_metadata", None)
+    parsed = result.get("parsed") if isinstance(result, dict) else result
+    parsing_error = result.get("parsing_error") if isinstance(result, dict) else None
+    if parsing_error is not None:
+        raise ValueError(f"Faithfulness judge parse failed: {parsing_error}")
+    model = (
+        parsed
+        if isinstance(parsed, FaithfulnessModel)
+        else FaithfulnessModel.model_validate(parsed)
+    )
+    return {
+        "verdict": model.verdict,
+        "reason": model.reason,
+        "input_tokens": (
+            int(usage.get("input_tokens", 0)) if isinstance(usage, dict) else 0
+        ),
+        "output_tokens": (
+            int(usage.get("output_tokens", 0)) if isinstance(usage, dict) else 0
+        ),
+        "llm_latency_ms": float(result.get("_llm_latency_ms", 0.0))
+        if isinstance(result, dict) else 0.0,
+        "wait_ms": float(result.get("_wait_ms", 0.0)) if isinstance(result, dict) else 0.0,
+        "cache_hit": bool(result.get("_cache_hit")) if isinstance(result, dict) else False,
+        "api_calls": int(result.get("_api_calls", 0))
+        if isinstance(result, dict) else 0,
+    }
+
 
 def retrieval_hit_at_k(expected_ids: set[str], retrieved_ids: Iterable[str], k: int) -> bool:
     """Return whether any expected chunk appears in the first k results."""
@@ -56,6 +110,20 @@ def aggregate_metrics(rows: list[dict]) -> dict:
         for row in answerable
         if row.get("judge_verdict") in {"correct", "partially_correct", "incorrect"}
     )
+    faithfulness_rows = [
+        row
+        for row in rows
+        if row.get("faithfulness_verdict")
+        in {"supported", "partly_supported", "unsupported"}
+    ]
+    faithfulness_scores = {
+        "supported": 1.0,
+        "partly_supported": 0.5,
+        "unsupported": 0.0,
+    }
+    faithfulness_counts = Counter(
+        row["faithfulness_verdict"] for row in faithfulness_rows
+    )
 
     def average(values: Iterable[float]) -> float | None:
         values = list(values)
@@ -84,4 +152,20 @@ def aggregate_metrics(rows: list[dict]) -> dict:
         "mean_would_cost_usd": average(float(row["would_cost_usd"]) for row in rows),
         "total_input_tokens": sum(int(row["input_tokens"]) for row in rows),
         "total_output_tokens": sum(int(row["output_tokens"]) for row in rows),
+        "faithfulness": {
+            "count": len(faithfulness_rows),
+            "score": (
+                sum(
+                    faithfulness_scores[row["faithfulness_verdict"]]
+                    for row in faithfulness_rows
+                )
+                / len(faithfulness_rows)
+                if faithfulness_rows
+                else None
+            ),
+            "verdicts": {
+                verdict: faithfulness_counts[verdict]
+                for verdict in ("supported", "partly_supported", "unsupported")
+            },
+        },
     }

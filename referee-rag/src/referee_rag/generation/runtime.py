@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 from google.genai.errors import APIError
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel
@@ -66,6 +67,7 @@ def _cache_payload(
     *,
     llm_latency_ms: float,
     wait_ms: float,
+    api_calls: int,
 ) -> dict[str, Any]:
     if isinstance(result, BaseModel):
         parsed = result.model_dump(mode="json")
@@ -100,6 +102,7 @@ def _cache_payload(
         "parsing_error": parsing_error,
         "llm_latency_ms": llm_latency_ms,
         "wait_ms": wait_ms,
+        "api_calls": api_calls,
     }
 
 
@@ -126,6 +129,7 @@ def _restore_payload(
         "_cache_hit": cache_hit,
         "_llm_latency_ms": float(payload.get("llm_latency_ms", 0.0)),
         "_wait_ms": 0.0 if cache_hit else float(payload.get("wait_ms", 0.0)),
+        "_api_calls": 0 if cache_hit else int(payload.get("api_calls", 0)),
     }
 
 
@@ -146,7 +150,7 @@ def _is_daily_quota_error(error: APIError) -> bool:
 
 def _is_transient_api_error(error: APIError) -> bool:
     message = str(error).casefold()
-    return error.code in {429, 503} or any(
+    return error.code in {408, 429, 503, 504} or any(
         marker in message for marker in ("resource_exhausted", "unavailable")
     )
 
@@ -166,6 +170,7 @@ class CachedChatModel:
         retries: int = 3,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        rate_limiter: RateLimiter | None = None,
     ) -> None:
         self.model = model
         self.model_name = model_name
@@ -173,12 +178,28 @@ class CachedChatModel:
         self.temperature = temperature
         self.cache_dir = cache_dir
         self.retries = retries
+        self.requests_per_minute = requests_per_minute
+        self.api_call_count = 0
         self._clock = clock
         self._sleep = sleep
-        self._limiter = RateLimiter(
-            requests_per_minute,
-            clock=clock,
-            sleep=sleep,
+        self._limiter = rate_limiter or RateLimiter(
+            requests_per_minute, clock=clock, sleep=sleep
+        )
+
+    def for_prompt(self, prompt_version: str) -> CachedChatModel:
+        """Create a prompt-versioned wrapper sharing this model's rate limiter."""
+
+        return CachedChatModel(
+            self.model,
+            model_name=self.model_name,
+            prompt_version=prompt_version,
+            temperature=self.temperature,
+            cache_dir=self.cache_dir,
+            requests_per_minute=self.requests_per_minute,
+            retries=self.retries,
+            clock=self._clock,
+            sleep=self._sleep,
+            rate_limiter=self._limiter,
         )
 
     def with_structured_output(
@@ -230,11 +251,14 @@ class CachedStructuredInvoker:
 
         llm_latency_ms = 0.0
         wait_ms = 0.0
+        api_calls = 0
         for attempt in range(self.owner.retries + 1):
             wait_started = self.owner._clock()
             self.owner._limiter.wait()
             wait_ms += max(0.0, self.owner._clock() - wait_started) * 1000
             call_started = self.owner._clock()
+            api_calls += 1
+            self.owner.api_call_count += 1
             try:
                 result = self.runnable.invoke(model_input)
             except APIError as error:
@@ -243,11 +267,25 @@ class CachedStructuredInvoker:
                     raise
                 if _is_daily_quota_error(error):
                     raise DailyQuotaExhaustedError(
-                        f"Daily quota exhausted for model {self.owner.model_name}."
+                        f"Daily quota exhausted for model {self.owner.model_name}, "
+                        f"prompt version {self.owner.prompt_version}."
                     ) from error
                 if attempt >= self.owner.retries:
                     raise TransientModelRetriesExhausted(
-                        f"Transient API retries exhausted for model {self.owner.model_name}."
+                        f"Transient API retries exhausted for model "
+                        f"{self.owner.model_name}, prompt version "
+                        f"{self.owner.prompt_version}."
+                    ) from error
+                wait_started = self.owner._clock()
+                self.owner._sleep(float(2**attempt))
+                wait_ms += max(0.0, self.owner._clock() - wait_started) * 1000
+                continue
+            except httpx.TimeoutException as error:
+                llm_latency_ms += max(0.0, self.owner._clock() - call_started) * 1000
+                if attempt >= self.owner.retries:
+                    raise TransientModelRetriesExhausted(
+                        f"Gemini request timed out for model {self.owner.model_name}, "
+                        f"prompt version {self.owner.prompt_version}."
                     ) from error
                 wait_started = self.owner._clock()
                 self.owner._sleep(float(2**attempt))
@@ -259,6 +297,7 @@ class CachedStructuredInvoker:
                 result,
                 llm_latency_ms=llm_latency_ms,
                 wait_ms=wait_ms,
+                api_calls=api_calls,
             )
             self.owner.cache_dir.mkdir(parents=True, exist_ok=True)
             temporary_path = cache_path.with_suffix(f".{os.getpid()}.tmp")

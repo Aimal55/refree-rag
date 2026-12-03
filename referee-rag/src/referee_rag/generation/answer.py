@@ -26,6 +26,13 @@ class JudgeModel(BaseModel):
     reason: str = Field(description="One sentence explaining the verdict.")
 
 
+class FaithfulnessModel(BaseModel):
+    """Verdict about whether an answer is grounded in its cited chunks."""
+
+    verdict: Literal["supported", "partly_supported", "unsupported"]
+    reason: str = Field(description="One short sentence explaining the verdict.")
+
+
 def format_context(chunks: list[Chunk]) -> str:
     """Render source metadata and explicit amendment links before each chunk."""
 
@@ -39,6 +46,8 @@ def format_context(chunks: list[Chunk]) -> str:
         ]
         if amended_by:
             lines.append(f"amended_by: {', '.join(dict.fromkeys(amended_by))}")
+        if chunk.references:
+            lines.append(f"references: {', '.join(chunk.references)}")
         lines.append(chunk.text)
         formatted.append("\n".join(lines))
     return "\n\n".join(formatted)

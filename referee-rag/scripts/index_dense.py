@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastembed import TextEmbedding
@@ -14,9 +14,10 @@ from fastembed import TextEmbedding
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from referee_rag.retrieval.local_dense import (
+from referee_rag.retrieval.local_dense import (  # noqa: E402
     embedding_input,
     load_config,
+    local_qdrant_path,
     open_local_client,
     read_jsonl,
     replace_collection,
@@ -52,6 +53,11 @@ def main() -> int:
         action="store_true",
         help="Delete the existing collection before recreating and indexing it.",
     )
+    parser.add_argument(
+        "--skip-manifest",
+        action="store_true",
+        help="Leave the shared processed index manifest unchanged.",
+    )
     args = parser.parse_args()
     index_started = time.perf_counter()
     if not CHUNKS_PATH.exists():
@@ -82,7 +88,7 @@ def main() -> int:
         f"cache_bytes_added={cache_added} "
         f"cache_mib_added={cache_added / (1024 * 1024):.2f}"
     )
-    client_path = ROOT / str(config["qdrant_local_path"])
+    client_path = local_qdrant_path(ROOT, str(config["qdrant_local_path"]))
     write_started = time.perf_counter()
     client = open_local_client(client_path)
     try:
@@ -117,14 +123,15 @@ def main() -> int:
         "embedding_model": str(config["embedding_model"]),
         "dimension": dimension,
         "chunk_count": indexed_count,
-        "date": datetime.now(timezone.utc).isoformat(),
+        "date": datetime.now(UTC).isoformat(),
         "git_commit": current_commit(),
     }
-    MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    MANIFEST_PATH.write_text(
-        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    if not args.skip_manifest:
+        MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+        MANIFEST_PATH.write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
     print(f"collection={config['qdrant_collection']}")
     print(f"qdrant_path={client_path}")
     print(f"indexed_count={indexed_count}")
@@ -132,7 +139,7 @@ def main() -> int:
     print(f"embedding_seconds={embedding_elapsed:.2f}")
     print(f"qdrant_write_seconds={qdrant_write_elapsed:.2f}")
     print(f"index_total_seconds={time.perf_counter() - index_started:.2f}")
-    print(f"index_manifest={MANIFEST_PATH}")
+    print(f"index_manifest={'unchanged' if args.skip_manifest else MANIFEST_PATH}")
     print(json.dumps(manifest, indent=2))
     return 0
 

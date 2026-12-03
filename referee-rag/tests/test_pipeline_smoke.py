@@ -4,7 +4,7 @@ from langchain_core.messages import AIMessage
 
 from referee_rag.config import load_config
 from referee_rag.generation.answer import AnswerModel
-from referee_rag.pipeline import run_pipeline
+from referee_rag.pipeline import _langsmith_run_config, run_pipeline
 from referee_rag.schemas import Chunk
 
 
@@ -92,8 +92,20 @@ def test_pipeline_smoke_uses_fakes_and_reports_invalid_citations() -> None:
     assert response.latency_ms == 17.0
     assert response.invalid_citation_ids == ["not-retrieved"]
     assert response.retrieved_chunks[0].id == "fake-law"
-    assert [step.name for step in response.trace] == ["retrieve", "generate"]
-    assert all(step.status == "done" for step in response.trace)
+    assert [step.name for step in response.trace] == [
+        "rewrite",
+        "retrieve",
+        "cross_ref",
+        "generate",
+        "verify",
+    ]
+    assert [step.status for step in response.trace] == [
+        "skipped",
+        "done",
+        "skipped",
+        "done",
+        "skipped",
+    ]
     assert retriever.filters is None
 
 
@@ -108,3 +120,15 @@ def test_pipeline_passes_only_explicit_enabled_metadata_filters() -> None:
         metadata_filters={"law": "12"},
     )
     assert retriever.filters == {"law": "12"}
+
+
+def test_langsmith_run_config_includes_agent_metadata(monkeypatch) -> None:
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_AGENT_ID", "fifa-rag")
+    monkeypatch.setenv("LANGSMITH_AGENT_ENVIRONMENT", "local")
+
+    assert _langsmith_run_config() == {
+        "run_name": "referee-rag-query",
+        "tags": ["fifa-rag", "local"],
+        "metadata": {"agent_id": "fifa-rag", "environment": "local"},
+    }

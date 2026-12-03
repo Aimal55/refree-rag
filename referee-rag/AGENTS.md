@@ -17,4 +17,5 @@ Stack: Python, uv, FastAPI, LangChain, LangGraph, LangSmith, Qdrant.
 - Notes and modifications has unnumbered headings (protocols). Sub-headings like Introduction/Procedure repeat across protocols, and "Law 5. The Referee / 5.3 ..." lines inside sin-bin, return-substitute and concussion-substitute guidelines are cross-references, not sections.
 - Numbered section counts per Law (verified): L1=14, L2=3, L3=10, L4=6, L5=7, L6=7, L7=5, L8=2, L9=2, L10=3, L11=4, L12=5, L13=3, L14=3, L15=2, L16=2, L17=2.
 - eval/golden_set.jsonl: 60 questions (do not edit without telling me).
-- Next: Step 1 clean, then chunk, enrich, crossrefs, inspect.
+- Advanced stack: `rerank_v1` -> `decomp_v1` -> `crossref_v1` -> `verify_v1`; the fixed five-node graph records disabled techniques as skipped.
+- Isolated dev index: `data/qdrant_local_dev`; set `QDRANT_LOCAL_PATH` for local retrieval/evaluation and do not use `data/qdrant_local`.

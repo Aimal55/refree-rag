@@ -2,6 +2,9 @@
 
 PROMPT_VERSION = "gen_v1"
 JUDGE_PROMPT_VERSION = "judge_v1"
+REWRITE_PROMPT_VERSION = "rewrite_v1"
+VERIFY_PROMPT_VERSION = "verify_v1"
+FAITHFULNESS_PROMPT_VERSION = "faith_v1"
 
 ANSWER_RETRY_INSTRUCTION = (
     "\nThe previous response could not be parsed as the required structured answer. "
@@ -40,6 +43,49 @@ Question:
 {question}
 
 Context:
+{context}
+"""
+
+REWRITE_PROMPT = """Rewrite the question as one to three short retrieval queries using
+the wording normally used in football rules. Split into multiple queries only when
+needed to cover distinct parts of the question. Preserve the original meaning.
+Do not answer the question, add facts, or include document text. Always include the
+original question as one of the queries.
+
+Question:
+{question}
+"""
+
+VERIFY_PROMPT = """Check whether the proposed ruling is fully supported by the cited
+chunks. Do not use outside knowledge. For every cited chunk, return supports, partly,
+or does_not_support. Also decide whether the ruling as a whole is fully supported.
+If a cited circular is a competition option or trial, confirm that the answer
+describes that status accurately. Give one short reason.
+
+Question:
+{question}
+
+Proposed ruling:
+{ruling}
+
+Proposed explanation:
+{explanation}
+
+Cited chunks:
+{context}
+"""
+
+FAITHFULNESS_PROMPT = """Judge whether the system's ruling and explanation are
+faithful to the cited chunk text only. Return supported, partly_supported, or
+unsupported and one short reason. Do not use outside knowledge.
+
+System ruling:
+{ruling}
+
+System explanation:
+{explanation}
+
+Cited chunk text:
 {context}
 """
 

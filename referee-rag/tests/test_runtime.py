@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from google.genai.errors import APIError
 from langchain_core.messages import AIMessage
@@ -139,6 +140,23 @@ def test_cache_preserves_original_llm_latency(tmp_path: Path) -> None:
     assert cache_hit["_wait_ms"] == pytest.approx(0.0)
 
 
+def test_cache_key_includes_new_prompt_versions(tmp_path: Path) -> None:
+    """Rewrite and verification prompts do not share cached structured responses."""
+
+    model = FakeChatModel(_success)
+    base = _cached_model(model, tmp_path)
+    rewrite = base.for_prompt("rewrite_v1").with_structured_output(ExampleOutput)
+    verify = base.for_prompt("verify_v1").with_structured_output(ExampleOutput)
+    rewrite.invoke("same full input")
+    verify.invoke("same full input")
+    assert model.calls == 2
+    assert len(list(tmp_path.glob("*.json"))) == 2
+    base.for_prompt("rewrite_v1").with_structured_output(ExampleOutput).invoke(
+        "same full input"
+    )
+    assert model.calls == 2
+
+
 def test_rate_limit_error_retries_with_backoff(tmp_path: Path) -> None:
     """A fake 429 is retried and then returns the structured response."""
 
@@ -214,3 +232,33 @@ def test_temporary_unavailable_error_retries(tmp_path: Path) -> None:
     result = wrapped.with_structured_output(ExampleOutput).invoke("temporary outage")
     assert result["parsed"] == ExampleOutput(value=7)
     assert model.calls == 2
+
+
+def test_http_timeout_retries_with_backoff(tmp_path: Path) -> None:
+    call_count = 0
+    now = [0.0]
+
+    def respond(model_input: Any) -> dict[str, Any]:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise httpx.ReadTimeout("fake timeout")
+        now[0] += 0.01
+        return _success(model_input)
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    model = FakeChatModel(respond)
+    wrapped = _cached_model(
+        model,
+        tmp_path,
+        clock=lambda: now[0],
+        sleep=sleep,
+        retries=1,
+        requests_per_minute=60,
+    )
+    result = wrapped.with_structured_output(ExampleOutput).invoke("timeout input")
+    assert result["parsed"] == ExampleOutput(value=7)
+    assert result["_api_calls"] == 2
+    assert result["_wait_ms"] == pytest.approx(1000.0)

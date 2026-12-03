@@ -1,0 +1,29 @@
+top_k: 5
+generator_model: gemini-3.1-flash-lite
+judge_model: gemini-3.5-flash-lite
+temperature: 1.0
+thinking_level: minimal
+max_output_tokens: 1200
+prompt_version: gen_v2
+judge_prompt_version: judge_v1
+requests_per_minute:
+  generator: 5
+  judge: 5
+max_concurrency: 1
+prices_per_million_tokens:
+  generator:
+    input: 0.25
+    output: 1.5
+  judge:
+    input: 1.5
+    output: 9.0
+free_tier: true
+llm_cache_path: data/llm_cache
+rate_limit_retries: 3
+hybrid: true
+metadata_filter: false
+source_priority: true
+decomposition: true
+cross_ref: true
+rerank: true
+verify: false

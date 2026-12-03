@@ -80,12 +80,18 @@ def check_configured_models(
     print("MODEL_IDS_MATCHING_FLASH_OR_PRO")
     for model_id in filtered:
         print(model_id)
+    verifier_model = config.verifier_model or config.generator_model
     configured = [config.generator_model, config.judge_model]
+    if config.verify:
+        configured.append(verifier_model)
     missing = [model_id for model_id in configured if model_id not in ids]
-    for role, model_id in (
+    roles = [
         ("generator", config.generator_model),
         ("judge", config.judge_model),
-    ):
+    ]
+    if config.verify:
+        roles.append(("verifier", verifier_model))
+    for role, model_id in roles:
         print(f"{role}_model_available={str(model_id in ids).lower()}")
     if missing:
         raise MissingConfiguredModelsError(missing, filtered)

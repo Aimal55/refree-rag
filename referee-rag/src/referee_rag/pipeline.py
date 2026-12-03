@@ -1,8 +1,10 @@
 """Single public entry point for the retrieve-generate RAG baseline."""
 
+import os
 from pathlib import Path
 
 from .config import load_config
+from .generation.prompts import REWRITE_PROMPT_VERSION, VERIFY_PROMPT_VERSION
 from .graph.build import build_graph
 from .schemas import AnswerResult, PipelineConfig, RetrievedChunk
 
@@ -16,28 +18,44 @@ def _default_retriever(config: PipelineConfig):
         ROOT,
         ROOT / "configs" / "ingestion.yaml",
         source_priority=config.source_priority,
+        hybrid=config.hybrid,
+        rerank=config.rerank,
     )
 
 
-def _default_generator(config: PipelineConfig):
+def _cached_model(
+    config: PipelineConfig,
+    model_name: str,
+    prompt_version: str,
+    *,
+    shared_model: object | None = None,
+):
+    if shared_model is not None and hasattr(shared_model, "for_prompt"):
+        return shared_model.for_prompt(prompt_version)
+    if shared_model is not None:
+        return shared_model
     from .generation.llm import make_llm
     from .generation.runtime import CachedChatModel
 
     model = make_llm(
-        config.generator_model,
+        model_name,
         temperature=config.temperature,
         thinking_level=config.thinking_level,
         max_output_tokens=config.max_output_tokens,
     )
     return CachedChatModel(
         model,
-        model_name=config.generator_model,
-        prompt_version=config.prompt_version,
+        model_name=model_name,
+        prompt_version=prompt_version,
         temperature=config.temperature,
         cache_dir=ROOT / config.llm_cache_path,
         requests_per_minute=config.requests_per_minute["generator"],
         retries=config.rate_limit_retries,
     )
+
+
+def _default_generator(config: PipelineConfig):
+    return _cached_model(config, config.generator_model, config.prompt_version)
 
 
 def _generator_cost(config: PipelineConfig, input_tokens: int, output_tokens: int) -> float:
@@ -49,11 +67,28 @@ def _generator_cost(config: PipelineConfig, input_tokens: int, output_tokens: in
     ) / 1_000_000
 
 
+def _langsmith_run_config() -> dict[str, object] | None:
+    if os.environ.get("LANGSMITH_TRACING", "").casefold() not in {"true", "1", "yes"}:
+        return None
+    agent_id = os.environ.get("LANGSMITH_AGENT_ID", "fifa-rag")
+    environment = os.environ.get("LANGSMITH_AGENT_ENVIRONMENT", "local")
+    return {
+        "run_name": "referee-rag-query",
+        "tags": [agent_id, environment],
+        "metadata": {
+            "agent_id": agent_id,
+            "environment": environment,
+        },
+    }
+
+
 def run_pipeline(
     question: str,
     config: PipelineConfig | None = None,
     retriever: object | None = None,
     llm: object | None = None,
+    rewrite_llm: object | None = None,
+    verifier_llm: object | None = None,
     metadata_filters: dict[str, str | int | list[str | int]] | None = None,
 ) -> AnswerResult:
     """Run dense retrieval followed by structured answer generation."""
@@ -67,19 +102,60 @@ def run_pipeline(
         retriever if retriever is not None else _default_retriever(pipeline_config)
     )
     selected_llm = llm if llm is not None else _default_generator(pipeline_config)
-    final = build_graph(selected_retriever, selected_llm).invoke(
+    selected_rewrite_llm = rewrite_llm
+    if selected_rewrite_llm is None:
+        selected_rewrite_llm = (
+            _cached_model(
+                pipeline_config,
+                pipeline_config.generator_model,
+                REWRITE_PROMPT_VERSION,
+                shared_model=selected_llm,
+            )
+            if pipeline_config.decomposition
+            else selected_llm
+        )
+    selected_verifier_llm = verifier_llm
+    if selected_verifier_llm is None and pipeline_config.verify:
+        verifier_model = (
+            pipeline_config.verifier_model or pipeline_config.generator_model
+        )
+        selected_verifier_llm = _cached_model(
+            pipeline_config,
+            verifier_model,
+            VERIFY_PROMPT_VERSION,
+            shared_model=(
+                selected_llm
+                if verifier_model == pipeline_config.generator_model
+                else None
+            ),
+        )
+    if selected_verifier_llm is None:
+        selected_verifier_llm = selected_llm
+    final = build_graph(
+        selected_retriever,
+        selected_llm,
+        rewrite_llm=selected_rewrite_llm,
+        verifier_llm=selected_verifier_llm,
+        crossrefs_path=ROOT / "data" / "processed" / "crossrefs.db",
+    ).invoke(
         {
             "question": question,
             "config": pipeline_config,
             "metadata_filters": metadata_filters,
+            "query_variants": [question],
+            "ranked_chunks": [],
             "chunks": [],
+            "supersedes_injected_ids": [],
+            "cross_ref_expanded_ids": [],
             "trace": [],
             "input_tokens": 0,
             "output_tokens": 0,
             "cache_hits": 0,
+            "api_calls": 0,
             "llm_latency_ms": 0.0,
             "wait_ms": 0.0,
-        }
+        },
+        config=_langsmith_run_config(),
     )
     input_tokens = int(final.get("input_tokens", 0))
     output_tokens = int(final.get("output_tokens", 0))
@@ -112,4 +188,11 @@ def run_pipeline(
         cost_usd=_generator_cost(pipeline_config, input_tokens, output_tokens),
         parse_error=final.get("parse_error"),
         cache_hits=int(final.get("cache_hits", 0)),
+        api_calls=int(final.get("api_calls", 0)),
+        verified=final.get("verified"),
+        verification_reason=final.get("verification_reason"),
+        retried=bool(final.get("retried", False)),
+        final_context_ids=list(
+            final.get("final_context_ids", [chunk.id for chunk in chunks])
+        ),
     )

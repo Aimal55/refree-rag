@@ -32,5 +32,6 @@ def make_llm(
         temperature=temperature,
         thinking_level=thinking_level,
         max_tokens=max_output_tokens,
+        timeout=60,
         retries=0,
     )

@@ -14,10 +14,15 @@ from langchain_core.messages import HumanMessage
 
 from referee_rag.config import load_config
 from referee_rag.generation.answer import JudgeModel
-from referee_rag.generation.prompts import JUDGE_PROMPT, JUDGE_RETRY_INSTRUCTION
+from referee_rag.generation.prompts import (
+    FAITHFULNESS_PROMPT_VERSION,
+    JUDGE_PROMPT,
+    JUDGE_RETRY_INSTRUCTION,
+)
 from referee_rag.generation.runtime import (
     CachedChatModel,
     DailyQuotaExhaustedError,
+    RateLimiter,
     TransientModelRetriesExhausted,
 )
 from referee_rag.pipeline import run_pipeline
@@ -30,6 +35,9 @@ from .metrics import (
     citation_metrics,
     mean_reciprocal_rank,
     retrieval_hit_at_k,
+)
+from .metrics import (
+    faithfulness as judge_faithfulness,
 )
 from .model_check import (
     MissingConfiguredModelsError,
@@ -73,7 +81,7 @@ def _git_commit() -> str:
     ).stdout.strip()
 
 
-def _read_golden_items() -> list[GoldenItem]:
+def _read_golden_items(split: str | None = None) -> list[GoldenItem]:
     if not GOLDEN_PATH.is_file():
         raise FileNotFoundError(
             f"Required golden set is missing: {GOLDEN_PATH}. "
@@ -82,7 +90,11 @@ def _read_golden_items() -> list[GoldenItem]:
     if not CHUNKS_PATH.is_file():
         raise FileNotFoundError(f"Chunk file is missing: {CHUNKS_PATH}")
     raw_items = read_jsonl(GOLDEN_PATH)
-    return [GoldenItem.model_validate(item) for item in raw_items]
+    return [
+        GoldenItem.model_validate(item)
+        for item in raw_items
+        if split is None or item.get("split") == split
+    ]
 
 
 def _resolved_groups(items: list[GoldenItem]) -> dict[str, list[set[str]]]:
@@ -200,7 +212,12 @@ def _price(
     ) / 1_000_000
 
 
-def _make_judge(config: PipelineConfig, root: Path) -> CachedChatModel:
+def _make_judge(
+    config: PipelineConfig,
+    root: Path,
+    *,
+    rate_limiter: RateLimiter | None = None,
+) -> CachedChatModel:
     from referee_rag.generation.llm import make_llm
 
     model = make_llm(
@@ -217,10 +234,16 @@ def _make_judge(config: PipelineConfig, root: Path) -> CachedChatModel:
         cache_dir=root / config.llm_cache_path,
         requests_per_minute=config.requests_per_minute["judge"],
         retries=config.rate_limit_retries,
+        rate_limiter=rate_limiter,
     )
 
 
-def _make_generator(config: PipelineConfig, root: Path) -> CachedChatModel:
+def _make_generator(
+    config: PipelineConfig,
+    root: Path,
+    *,
+    rate_limiter: RateLimiter | None = None,
+) -> CachedChatModel:
     from referee_rag.generation.llm import make_llm
 
     model = make_llm(
@@ -237,6 +260,7 @@ def _make_generator(config: PipelineConfig, root: Path) -> CachedChatModel:
         cache_dir=root / config.llm_cache_path,
         requests_per_minute=config.requests_per_minute["generator"],
         retries=config.rate_limit_retries,
+        rate_limiter=rate_limiter,
     )
 
 
@@ -246,7 +270,7 @@ def _judge_answer(
     expected_ruling: str,
     ruling: str,
     explanation: str,
-) -> tuple[str | None, str | None, int, int, int, float, float, str | None]:
+) -> tuple[str | None, str | None, int, int, int, float, float, int, str | None]:
     """Judge one answer, retrying malformed structured output once."""
 
     prompt = JUDGE_PROMPT.format(
@@ -265,6 +289,7 @@ def _judge_answer(
     cache_hits = 0
     llm_latency_ms = 0.0
     wait_ms = 0.0
+    api_calls = 0
     parse_error: str | None = None
     for attempt in range(2):
         result = structured.invoke([HumanMessage(content=prompt)])
@@ -278,6 +303,7 @@ def _judge_answer(
         if isinstance(result, dict):
             llm_latency_ms += float(result.get("_llm_latency_ms", 0.0))
             wait_ms += float(result.get("_wait_ms", 0.0))
+            api_calls += int(result.get("_api_calls", 0))
         parse_error_value = result.get("parsing_error") if isinstance(result, dict) else None
         parsed = result.get("parsed") if isinstance(result, dict) else result
         if parse_error_value is None:
@@ -295,6 +321,7 @@ def _judge_answer(
                     cache_hits,
                     llm_latency_ms,
                     wait_ms,
+                    api_calls,
                     None,
                 )
             except (TypeError, ValueError) as error:
@@ -311,6 +338,7 @@ def _judge_answer(
         cache_hits,
         llm_latency_ms,
         wait_ms,
+        api_calls,
         parse_error,
     )
 
@@ -323,6 +351,7 @@ def _build_result(
     retriever: Any,
     generator: CachedChatModel,
     judge: CachedChatModel,
+    faithfulness_judge: CachedChatModel | None = None,
 ) -> dict[str, Any]:
     answer = run_pipeline(
         item.question,
@@ -348,6 +377,7 @@ def _build_result(
     judge_cache_hits = 0
     judge_llm_latency_ms = 0.0
     judge_wait_ms = 0.0
+    judge_api_calls = 0
     if item.answerable:
         if answer.abstained:
             judge_verdict = "incorrect"
@@ -363,6 +393,7 @@ def _build_result(
                 judge_cache_hits,
                 judge_llm_latency_ms,
                 judge_wait_ms,
+                judge_api_calls,
                 judge_parse_error,
             ) = _judge_answer(
                 judge,
@@ -371,6 +402,26 @@ def _build_result(
                 answer.ruling,
                 answer.explanation,
             )
+    faithfulness_result: dict[str, Any] | None = None
+    if faithfulness_judge is not None and not answer.abstained:
+        get_cited_chunks = getattr(retriever, "chunks_by_ids", None)
+        cited_chunks = (
+            get_cited_chunks(answer.cited_chunk_ids)
+            if callable(get_cited_chunks)
+            else []
+        )
+        faithfulness_result = judge_faithfulness(
+            faithfulness_judge,
+            answer.ruling,
+            answer.explanation,
+            cited_chunks,
+        )
+    faith_input = int(faithfulness_result["input_tokens"]) if faithfulness_result else 0
+    faith_output = int(faithfulness_result["output_tokens"]) if faithfulness_result else 0
+    faith_llm_latency = (
+        float(faithfulness_result["llm_latency_ms"]) if faithfulness_result else 0.0
+    )
+    faith_wait = float(faithfulness_result["wait_ms"]) if faithfulness_result else 0.0
     input_tokens = answer.input_tokens + judge_input_tokens
     output_tokens = answer.output_tokens + judge_output_tokens
     llm_latency_ms = answer.llm_latency_ms + judge_llm_latency_ms
@@ -381,6 +432,12 @@ def _build_result(
         answer.input_tokens,
         answer.output_tokens,
     ) + _price(config, "judge", judge_input_tokens, judge_output_tokens)
+    if faithfulness_result:
+        input_tokens += faith_input
+        output_tokens += faith_output
+        llm_latency_ms += faith_llm_latency
+        wait_ms += faith_wait
+        would_cost += _price(config, "judge", faith_input, faith_output)
     row: dict[str, Any] = {
         "id": item.id,
         "difficulty": item.difficulty,
@@ -420,9 +477,23 @@ def _build_result(
         "judge_output_tokens": judge_output_tokens,
         "cost_usd": 0.0 if config.free_tier else would_cost,
         "would_cost_usd": would_cost,
-        "cache_hits": answer.cache_hits + judge_cache_hits,
+        "cache_hits": (
+            answer.cache_hits + judge_cache_hits
+            + int(faithfulness_result["cache_hit"] if faithfulness_result else 0)
+        ),
+        "api_calls": answer.api_calls + (
+            judge_api_calls
+        ) + (
+            int(faithfulness_result["api_calls"]) if faithfulness_result else 0
+        ),
         "parse_error": answer.parse_error,
         "run_fingerprint": fingerprint,
+        "faithfulness_verdict": (
+            faithfulness_result["verdict"] if faithfulness_result else None
+        ),
+        "faithfulness_reason": (
+            faithfulness_result["reason"] if faithfulness_result else None
+        ),
     }
     return row
 
@@ -526,8 +597,11 @@ def run_evaluation(
     limit: int | None = None,
     smoke: bool = False,
     langsmith: bool = False,
+    faithfulness_enabled: bool = False,
+    rate_limiters: dict[tuple[str, int], RateLimiter] | None = None,
+    models_checked: bool = False,
 ) -> int:
-    items = _read_golden_items()
+    items = _read_golden_items(split=None if split == "all" else split)
     expected_by_item = _resolved_groups(items)
     selected = (
         _select_smoke_items(items)
@@ -588,14 +662,15 @@ def run_evaluation(
 
     per_question_path = output_dir / "per_question.jsonl"
     existing = _load_existing_rows(per_question_path, fingerprint)
-    try:
-        check_configured_models(config, root=ROOT)
-    except MissingConfiguredModelsError as error:
-        print(f"MODEL_CHECK_FAILED missing={error.missing}")
-        return 2
-    except RuntimeError as error:
-        print(f"MODEL_CHECK_BLOCKED: {error}")
-        return 2
+    if not models_checked:
+        try:
+            check_configured_models(config, root=ROOT)
+        except MissingConfiguredModelsError as error:
+            print(f"MODEL_CHECK_FAILED missing={error.missing}")
+            return 2
+        except RuntimeError as error:
+            print(f"MODEL_CHECK_BLOCKED: {error}")
+            return 2
 
     tracing_enabled = (
         bool(os.environ.get("LANGSMITH_API_KEY"))
@@ -608,8 +683,30 @@ def run_evaluation(
 
     from referee_rag.pipeline import _default_retriever
 
-    generator = _make_generator(config, ROOT)
-    judge = _make_judge(config, ROOT)
+    shared_rate_limiters = rate_limiters if rate_limiters is not None else {}
+
+    def rate_limiter_for(role: str, model_name: str) -> RateLimiter:
+        requests_per_minute = config.requests_per_minute[role]
+        key = (model_name, requests_per_minute)
+        if key not in shared_rate_limiters:
+            shared_rate_limiters[key] = RateLimiter(requests_per_minute)
+        return shared_rate_limiters[key]
+
+    generator = _make_generator(
+        config,
+        ROOT,
+        rate_limiter=rate_limiter_for("generator", config.generator_model),
+    )
+    judge = _make_judge(
+        config,
+        ROOT,
+        rate_limiter=rate_limiter_for("judge", config.judge_model),
+    )
+    faithfulness_judge = (
+        judge.for_prompt(FAITHFULNESS_PROMPT_VERSION)
+        if faithfulness_enabled
+        else None
+    )
     retriever = _default_retriever(config)
     processed_count = 0
     cached_call_count = 0
@@ -634,6 +731,7 @@ def run_evaluation(
                     retriever,
                     generator,
                     judge,
+                    faithfulness_judge,
                 )
             except DailyQuotaExhaustedError as error:
                 print(
@@ -762,6 +860,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--split", choices=("dev", "test", "all"), default="all")
     parser.add_argument("--langsmith", action="store_true")
     parser.add_argument(
+        "--faithfulness",
+        action="store_true",
+        help="Add one cached judge call for each non-abstained answer.",
+    )
+    parser.add_argument(
         "--smoke",
         action="store_true",
         help="Run one dev item from each difficulty: easy, medium and brutal.",
@@ -781,6 +884,7 @@ def main(argv: list[str] | None = None) -> int:
             limit=args.limit,
             smoke=smoke_run,
             langsmith=args.langsmith,
+            faithfulness_enabled=args.faithfulness,
         )
     except (FileNotFoundError, ValueError) as error:
         print(f"EVALUATION_BLOCKED: {error}")
